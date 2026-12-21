@@ -215,6 +215,7 @@ loops, fail fast.
 | **Deployment target** | LiveContainer and SideStore support iOS 14+; Extra Tools uses `NavigationStack`, `MapReader` and value-based `NavigationLink`. | Host target becomes **17.4** in `Host.xcconfig` and the integration script. |
 | **Tab enum** | `LCTabIdentifier` is a fixed enum in the host. | One exact-match patch adds `case extraTools`; the build fails if the enum text changes. |
 | **Tab bar** | The tab bar is defined in `LCTabView.swift`. | One exact-match patch adds the Extra Tools tab in front of Settings. |
+| **Two targets** | `LCTabView.swift` and `Shared.swift` compile in the `LiveContainerSwiftUI` framework target, not in the `LiveContainer` app target. | The Extra Tools sources join that framework target, so the tab bar can see them. `Loopback.conf` and `SideStore.conf` stay on the app target. |
 | **xcodeproj schema** | Xcodeproj 1.28.1 rejects a `PBXHeadersBuildPhase` in a newer file system synchronized group exception set, and LiveContainer's project has one. | `scripts/integrate-extratools.rb` accepts any `PBXBuildPhase` for that attribute before it opens the project. |
 | **Synchronized Resources folder** | Upstream `Resources/` is a file system synchronized group, so a new reference cannot go inside it. | The two `.conf` files get their own group with explicit resource entries. |
 | **Pairing paths** | SideStore keeps `PairingFile_RemoteRP.plist` and `PairingFile_Lockdown.plist` in its own container. | Extra Tools resolves `<LC home>/Documents/SideStore[/Documents]` and writes there; it never invents a path. |

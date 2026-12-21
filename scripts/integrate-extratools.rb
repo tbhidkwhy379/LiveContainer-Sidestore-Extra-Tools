@@ -3,7 +3,8 @@
 #
 # This script does four things and stops on the first problem:
 #   1. Relaxes one outdated xcodeproj schema check (see below).
-#   2. Adds Sources/ExtraTools/**/*.swift to the LiveContainer target.
+#   2. Adds Sources/ExtraTools/**/*.swift to the LiveContainerSwiftUI target,
+#      which compiles LCTabView.swift and Shared.swift.
 #   3. Adds the Extra Tools tab to the host tab bar (two exact-match patches).
 #   4. Adds Loopback.conf and SideStore.conf to the host Resources.
 #
@@ -128,9 +129,17 @@ patch(TABVIEW, 'ExtraToolsRootView()', tab_anchor, tab_insert + tab_anchor, 'Ext
 # ----------------------------------------------------------------- project edit
 
 project = Xcodeproj::Project.open(proj)
-target  = project.targets.find { |t| t.name == 'LiveContainer' }
-abort 'error: no LiveContainer target' unless target
-abort 'error: no sources build phase' unless target.source_build_phase
+app_target = project.targets.find { |t| t.name == 'LiveContainer' }
+abort 'error: no LiveContainer target' unless app_target
+abort 'error: no app sources build phase' unless app_target.source_build_phase
+
+# LCTabView.swift and Shared.swift live in the LiveContainerSwiftUI framework
+# target, which owns its folder as a file system synchronized group. Code that
+# the tab bar calls must compile in that module, so the Extra Tools sources go
+# there. The app target still carries the Extra Tools resources.
+ui_target = project.targets.find { |t| t.name == 'LiveContainerSwiftUI' }
+abort 'error: no LiveContainerSwiftUI target' unless ui_target
+abort 'error: no framework sources build phase' unless ui_target.source_build_phase
 
 group = project.main_group.find_subpath('ExtraTools', true)
 group.set_source_tree('SOURCE_ROOT')
@@ -140,9 +149,10 @@ added = 0
 Dir.glob(File.join(ext, '**', '*.swift')).sort.each do |path|
   relative = path.sub("#{ext}/", '')
   ref = group.files.find { |f| f.path == relative } || group.new_reference(relative)
-  next if target.source_build_phase.files.any? { |bf| bf.file_ref == ref }
 
-  target.add_file_references([ref])
+  next if ui_target.source_build_phase.files.any? { |bf| bf.file_ref == ref }
+
+  ui_target.add_file_references([ref])
   added += 1
 end
 if added.zero?
@@ -151,12 +161,15 @@ else
   puts "==> added #{added} Extra Tools source files"
 end
 
-# Build settings that the Extra Tools sources need.
-target.build_configurations.each do |config|
-  config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '17.4'
-  config.build_settings['SWIFT_VERSION'] = '5.0'
-  config.build_settings['SWIFT_STRICT_CONCURRENCY'] = 'minimal'
-  config.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64'
+# Build settings that the Extra Tools sources need. The framework and the app
+# must agree on the deployment target, because the app embeds the framework.
+[app_target, ui_target].each do |target|
+  target.build_configurations.each do |config|
+    config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '17.4'
+    config.build_settings['SWIFT_VERSION'] = '5.0'
+    config.build_settings['SWIFT_STRICT_CONCURRENCY'] = 'minimal'
+    config.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64'
+  end
 end
 
 # Bundle files: Loopback.conf and SideStore.conf are copied into
@@ -174,10 +187,10 @@ configs_group.set_path('Resources')
 %w[Loopback.conf SideStore.conf].each do |conf|
   path = File.join(lc, 'Resources', conf)
   abort "error: #{path} missing (run scripts/build-ipa.sh)" unless File.exist?(path)
-  next if target.resources_build_phase.files.any? { |bf| File.basename(bf.file_ref&.path.to_s) == conf }
+  next if app_target.resources_build_phase.files.any? { |bf| File.basename(bf.file_ref&.path.to_s) == conf }
 
   ref = configs_group.files.find { |f| f.path == conf } || configs_group.new_reference(conf)
-  target.add_resources([ref])
+  app_target.add_resources([ref])
   puts "==> bundled #{conf}"
 end
 
