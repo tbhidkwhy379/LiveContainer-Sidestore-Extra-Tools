@@ -21,7 +21,10 @@ env:
 jobs:
   build:
     name: Build unsigned .ipa
-    runs-on: macos-latest
+    # Pin the Intel image: the arm64 hosted runners have long queues and the
+    # job is cancelled when no arm64 runner is free. xcodebuild still makes an
+    # arm64 archive on an Intel host.
+    runs-on: macos-15-intel
     timeout-minutes: 45
 
     steps:

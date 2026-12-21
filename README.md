@@ -190,9 +190,11 @@ bash scripts/build-ipa.sh
 # -> UnifiedSideloadHost.ipa
 ```
 
-CI (`.github/workflows/build-release.yml`, `macos-latest`):
+CI (`.github/workflows/build-release.yml`, `macos-15-intel`):
 
-- Runs on every push, pull request, or manual start.
+- Runs on every push, pull request, or manual start. The build job pins the
+  Intel macOS image, because the arm64 hosted runners queue for a long time
+  and the job is cancelled when no arm64 runner is free.
 - Fetches the pinned sources, wires Extra Tools into the host target, archives
   unsigned (`CODE_SIGNING_ALLOWED=NO`), zips `Payload/` into
   `UnifiedSideloadHost.ipa`.
