@@ -45,6 +45,16 @@ xcodebuild archive \
 APP="$ARCHIVE/Products/Applications/$APP_NAME.app"
 test -d "$APP" || { echo "error: $APP not in the archive" >&2; exit 1; }
 
+echo "==> [3/3] Add local network keys to the app"
+PLIST="$APP/Info.plist"
+test -f "$PLIST" || { echo "error: $PLIST not found" >&2; exit 1; }
+LAN_NOTE="Finds another iPhone nearby so you can send an .ipa to it."
+/usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LAN_NOTE" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription $LAN_NOTE" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _sideloadhost._tcp" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :NSBonjourServices:0 _sideloadhost._tcp" "$PLIST"
+
 rm -rf "$BUILD/Payload"
 mkdir -p "$BUILD/Payload"
 cp -R "$APP" "$BUILD/Payload/$APP_NAME.app"

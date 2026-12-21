@@ -8,11 +8,10 @@
 
 import SwiftUI
 
-/// The five functions of Extra Tools. Nothing else is shown in the menu.
+/// The four functions of Extra Tools. Nothing else is shown in the menu.
 enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
     case sideBySide
     case pairing
-    case jit
     case entitlements
     case location
 
@@ -22,7 +21,6 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sideBySide: return "Side by Side"
         case .pairing: return "Pairing"
-        case .jit: return "JIT"
         case .entitlements: return "Entitlements"
         case .location: return "Location"
         }
@@ -30,11 +28,10 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
 
     var subtitle: String {
         switch self {
-        case .sideBySide: return "Two devices over one tunnel"
-        case .pairing: return "Shared with SideStore"
-        case .jit: return "Attach JIT to a running app"
-        case .entitlements: return "Inspect an app's rights"
-        case .location: return "Simulate a GPS position"
+        case .sideBySide: return "Sideload to a nearby device"
+        case .pairing: return "Self-pair once, shared with SideStore"
+        case .entitlements: return "Extra memory, Game Center and more"
+        case .location: return "Live simulated GPS on the map"
         }
     }
 
@@ -42,7 +39,6 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sideBySide: return "rectangle.connected.to.line.below"
         case .pairing: return "link.badge.plus"
-        case .jit: return "bolt.horizontal.circle"
         case .entitlements: return "checkmark.seal"
         case .location: return "location.circle"
         }
@@ -52,7 +48,6 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sideBySide: return .teal
         case .pairing: return .blue
-        case .jit: return .orange
         case .entitlements: return .purple
         case .location: return .green
         }

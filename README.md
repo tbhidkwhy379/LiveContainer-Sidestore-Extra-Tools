@@ -6,8 +6,8 @@ SideStore** build with **Extra Tools**, a module of this repository.
 - **Host app:** LiveContainer (the single outer `.app`).
 - **Built-in SideStore:** `LiveContainerSupport` branch, embedded exactly as
   upstream does.
-- **Extra Tools:** a tab inside the same host app. There is **no** second
-  `.ipa`.
+- **Extra Tools:** the built-in **Function Menu** tab inside the same host app.
+  There is **no** second `.ipa`.
 - **One setup:** one pairing file, one container, one WireGuard profile
   (`Configs/Loopback.conf`) for SideStore and Extra Tools.
 - **CI:** GitHub Actions builds `UnifiedSideloadHost.ipa` on every push and
@@ -17,17 +17,16 @@ The output is always `UnifiedSideloadHost.ipa`.
 
 ---
 
-## Extra Tools
+## Extra Tools — Function Menu
 
-Header: **Function Menu**. Five functions, nothing else.
+Header: **Function Menu**. Four functions, nothing else.
 
 | Function | What it does |
 |---|---|
-| **Side by Side** | Shows the two ends of the loopback tunnel, tests `127.0.0.1:51820`, and exports `Loopback.conf` for the second device. |
-| **Pairing** | Imports and validates a pairing file, writes it to SideStore's Documents folder inside the host, keeps a copy in `Documents/ExtraTools/Pairing`, and asks SideStore to reload. Shows a **Paired / Ready for SideStore** state with **Use in SideStore** (re-pair), share and remove. |
-| **JIT** | Shows the pieces JIT needs, tests the tunnel, opens LiveContainer's own JIT-Less diagnosis screen, and opens LiveContainer settings. LiveContainer owns JIT attach; Extra Tools does not start a second debugger. |
-| **Entitlements** | Reads an `.entitlements`, plist or provisioning profile on the device and lists its keys, team and expiry. |
-| **Location** | Validates a position, keeps a preset list, saves the last position and shares it as a GPX file for a device-side helper. |
+| **Side by Side** | Finds another iPhone nearby over local Wi-Fi or peer-to-peer Wi-Fi, shows its connection state, checks the pairing file and the EMProxy tunnel, takes an `.ipa` from the document picker and sends it to that device with a live byte and percent progress bar. |
+| **Pairing** | Generates a fresh pairing record on the device itself over the loopback tunnel, writes `PairingFile_Lockdown.plist` into SideStore's Documents folder, keeps a copy in `Documents/ExtraTools/Pairing`, and asks SideStore to reload. Also imports, validates, shares and removes a file, and shows **Paired / Ready for SideStore** with **Use in SideStore** / **Re-pair**. |
+| **Entitlements** | Toggles the extra capabilities a sideloaded app can ask for — **Increased Memory Limit**, extended virtual addressing, **Game Center**, HealthKit, HomeKit, multipath networking, Wi-Fi info and debugging — then exports a real `.entitlements` property list. An imported profile or plist fills the toggles and lists unknown keys. |
+| **Location** | Interactive **MapKit** map. Drag anywhere to move the pin, or tap/long-press to jump. The pin stays in step with the latitude and longitude fields. Sends and clears a simulated position through the loopback helper, keeps presets and validation, shares GPX, and has **Reset to Real Location**. |
 
 Settings (gear): keychain mode for Apple Account storage, `Loopback.conf`
 export, pairing location, version and license.
@@ -43,8 +42,41 @@ Apple Account material goes to the **iOS Keychain** only.
    encrypted keychain (`kSecAttrSynchronizable: false`) and Settings shows a note
    that says so.
 
-Nothing is written to a file or to `UserDefaults`, except the non-secret
-simulated location.
+Nothing is written to a file or to `UserDefaults`, except non-secret values
+(simulated location, pairing host identifiers).
+
+### Bundled WireGuard profile
+
+`Loopback.conf` and `SideStore.conf` are inside the `.app`. One tap in Extra
+Tools › Settings opens the share sheet with `Loopback.conf` for the WireGuard
+app.
+
+---
+
+## How the Extra Tools workflows behave
+
+**Side by Side.** Both devices publish and browse the Bonjour service
+`_sideloadhost._tcp`. The sending side shows the found devices, connects to one,
+checks that a pairing file exists, lets the user pick an `.ipa`, and uploads it to
+the receiver at `http://<device>.local:<port>/install` as an
+`application/octet-stream` body. `NSLocalNetworkUsageDescription` and
+`NSBonjourServices` are added to the app's `Info.plist` during the build.
+
+**Pairing.** The service opens a TCP connection to `127.0.0.1:62078`, sends one
+lockdownd `Pair` property list with a stable `HostID` and `SystemBUID`, reads one
+reply, checks the record, and installs it into SideStore's Documents folder. The
+request has a 20-second one-shot timeout. There is no polling and no retry loop.
+
+**Entitlements.** The toggles map to real entitlement keys. The export is a
+standard XML `.entitlements` file. Extra Tools writes the file; it does not sign
+apps. A sideloaded app keeps its old rights until it is signed again with the
+file.
+
+**Location.** The map, the pin, the text fields, the presets, the validation and
+the GPX export all work offline. **Apply simulated location** posts
+`{"latitude":…,"longitude":…,"clear":false}` to `http://<helper>/location`, and
+**Reset to Real Location** posts `{"clear":true}`. The default helper address is
+`127.0.0.1:51820` and the field is editable.
 
 ---
 
@@ -97,8 +129,9 @@ from other sideload helper projects are included.
 - Extra Tools compiled into the host target and shown as one tab.
 - `Payload/LiveContainer.app/Loopback.conf` and `SideStore.conf`.
 
-**Not included:** any alternative JIT/tunnel helper, `siboot`, `a-Shell mini`,
-`LocalDevVPN`, an `Install` tab, a `My apps` tab, or an unofficial-site warning.
+**Not included:** any alternative tunnel or sideload helper, `siboot`,
+`a-Shell mini`, `LocalDevVPN`, an `Install` tab, a `My apps` tab, or an
+unofficial-site warning.
 
 ---
 
@@ -114,9 +147,10 @@ from other sideload helper projects are included.
    turn on **EMProxy (WireGuard) Server**. Turn the WireGuard tunnel on.
 5. **Finish SideStore.** Sign in, open My apps, tap Refresh All.
 6. **Import the certificate into LiveContainer.** Settings › Import Certificate
-   from SideStore, then use JIT-Less Mode Diagnose to check.
-7. **Pair once.** Extra Tools › Pairing, import a pairing file, then tap *Use in
-   SideStore*. SideStore and Extra Tools now use the same file.
+   from SideStore.
+7. **Pair once.** Extra Tools › Pairing, then *Generate pairing on this device*
+   or import a file, and tap *Use in SideStore*. SideStore and Extra Tools now
+   use the same file.
 
 ---
 
@@ -176,9 +210,11 @@ loops, fail fast.
 | Conflict | Detail | Handling |
 |---|---|---|
 | **Two `@main`** | Extra Tools is a module, not an app. | It has no `@main`; the host owns the entry point. |
-| **Deployment target** | LiveContainer and SideStore support iOS 14+; Extra Tools uses `NavigationStack` and value-based `NavigationLink`. | Host target becomes **17.4** in `Host.xcconfig` and the integration script. |
+| **Deployment target** | LiveContainer and SideStore support iOS 14+; Extra Tools uses `NavigationStack`, `MapReader` and value-based `NavigationLink`. | Host target becomes **17.4** in `Host.xcconfig` and the integration script. |
 | **Tab enum** | `LCTabIdentifier` is a fixed enum in the host. | One exact-match patch adds `case extraTools`; the build fails if the enum text changes. |
 | **Tab bar** | The tab bar is defined in `LCTabView.swift`. | One exact-match patch adds the Extra Tools tab in front of Settings. |
+| **xcodeproj schema** | Xcodeproj 1.28.1 rejects a `PBXHeadersBuildPhase` in a newer file system synchronized group exception set, and LiveContainer's project has one. | `scripts/integrate-extratools.rb` accepts any `PBXBuildPhase` for that attribute before it opens the project. |
+| **Synchronized Resources folder** | Upstream `Resources/` is a file system synchronized group, so a new reference cannot go inside it. | The two `.conf` files get their own group with explicit resource entries. |
 | **Pairing paths** | SideStore keeps `PairingFile_RemoteRP.plist` and `PairingFile_Lockdown.plist` in its own container. | Extra Tools resolves `<LC home>/Documents/SideStore[/Documents]` and writes there; it never invents a path. |
 | **Keychain** | A free sideloaded account can lose the iCloud Keychain entitlement. | Synchronizable item first, local keychain fallback, status shown in Settings. |
 | **Simulator slice** | Upstream builds are arm64-only. | `EXCLUDED_ARCHS[sdk=iphonesimulator*] = x86_64`. |
@@ -191,13 +227,21 @@ loops, fail fast.
 
 - **Not compiled on this machine.** There is no macOS or Xcode here. The first
   real check is the GitHub Actions run.
-- **On-device pairing file generation is not implemented.** Extra Tools imports,
-  validates, stores and shares a pairing file, and points SideStore at it. It
-  cannot create a new pairing record over the RemotePairing protocol without a
-  device bridge library, and this build links none.
-- **JIT attach and location apply** need a device-side helper on the tunnel.
-  Extra Tools shows the state, opens LiveContainer's own JIT screens, and exports
-  a GPX file. It does not inject a debugger or set the device location itself.
+- **Side by Side needs a receiver.** Discovery, connection, pairing check,
+  `.ipa` picker and the upload with progress are implemented. The nearby iPhone
+  must run a receiver that accepts `POST /install` and signs the app; this
+  repository does not ship that receiver.
+- **Self-pairing needs the loopback muxer.** The generator sends a lockdownd
+  `Pair` request to `127.0.0.1:62078`. If the tunnel does not expose that port,
+  the page says so and the user can still import a file. The
+  `PairingFile_RemoteRP.plist` record needs the RemotePairing service, which
+  this build does not link.
+- **Location apply needs the loopback helper.** The map, pin, fields, presets,
+  validation, GPX export and save all work offline. Applying or clearing needs a
+  helper that answers `POST /location` on the tunnel; without it the page
+  reports the failure and nothing changes on the device.
+- **Entitlements are written, not applied.** A new `.entitlements` file only
+  takes effect when the app is signed again.
 - **SideStore reload** uses a Darwin notification named
   `com.SideStore.PairingFileChanged`. If SideStore does not listen to it in your
   build, quit and reopen the host, and SideStore reads the new file at next use.

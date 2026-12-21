@@ -65,10 +65,10 @@ container so both modules share one file.
 - **License:** GNU Affero General Public License v3.0 (AGPL-3.0), see `LICENSE`
 - **Copyright:** (C) 2026 the Unified Sideload Host contributors
 
-**What it provides:** one tab in the host app with five functions — Side by Side,
-Pairing, JIT, Entitlements and Location — plus a settings page. All SwiftUI
-views, styling, pairing-file handling, entitlements parsing and keychain code in
-that folder were written for this repository.
+**What it provides:** one tab in the host app with four functions — Side by Side,
+Pairing, Entitlements and Location — plus a settings page. All SwiftUI views,
+styling, nearby-device code, pairing handling, entitlements handling and
+keychain code in that folder were written for this repository.
 
 **Design notes:**
 
@@ -84,7 +84,7 @@ that folder were written for this repository.
 
 ## 4. Not included on purpose
 
-- **Alternative JIT/tunnel helper projects** — no code, no binaries.
+- **Alternative sideload or tunnel helper projects** — no code, no binaries.
 - **`siboot`** — excluded.
 - **`a-Shell mini`** — excluded.
 - **`LocalDevVPN`** — not embedded. A free sideloaded Apple Account loses the

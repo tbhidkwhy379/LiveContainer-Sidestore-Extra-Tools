@@ -97,8 +97,6 @@ struct ExtraToolsRootView: View {
             SideBySideView(pairing: pairing)
         case .pairing:
             PairingView(controller: pairing)
-        case .jit:
-            JITView()
         case .entitlements:
             EntitlementsView()
         case .location:

@@ -1,14 +1,66 @@
 #!/usr/bin/env ruby
 # Add Extra Tools to the LiveContainer host target.
 #
-# This script does three things and stops on the first problem:
-#   1. Adds Sources/ExtraTools/**/*.swift to the LiveContainer target.
-#   2. Adds the Extra Tools tab to the host tab bar (two exact-match patches).
-#   3. Adds Loopback.conf and SideStore.conf to the host Resources.
+# This script does four things and stops on the first problem:
+#   1. Relaxes one outdated xcodeproj schema check (see below).
+#   2. Adds Sources/ExtraTools/**/*.swift to the LiveContainer target.
+#   3. Adds the Extra Tools tab to the host tab bar (two exact-match patches).
+#   4. Adds Loopback.conf and SideStore.conf to the host Resources.
 #
 # The patches are exact matches against the pinned LiveContainer commit. If
 # upstream text changes, the build fails here instead of producing a broken app.
+
 require 'xcodeproj'
+
+# ------------------------------------------------------- xcodeproj compatibility
+#
+# Xcodeproj 1.28.1 models PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet
+# with only two build phase classes (Sources and CopyFiles). A project written by a
+# newer Xcode may point one of these exception sets at a PBXHeadersBuildPhase, and
+# the gem then raises:
+#
+#   Type checking error: got PBXHeadersBuildPhase for attribute buildPhase
+#   (owner class: PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet)
+#
+# while it opens the project. LiveContainer's project does this. Accept any
+# PBXBuildPhase subclass for that attribute before the project is opened.
+module ExtraToolsXcodeprojCompatibility
+  def self.apply!
+    object_module = Xcodeproj::Project::Object
+    exception_set = object_module::PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet
+    phases = [
+      object_module::PBXSourcesBuildPhase,
+      object_module::PBXResourcesBuildPhase,
+      object_module::PBXHeadersBuildPhase,
+      object_module::PBXFrameworksBuildPhase,
+      object_module::PBXCopyFilesBuildPhase,
+      object_module::PBXShellScriptBuildPhase,
+    ]
+    # `has_one` and `attribute` are private class methods of the object DSL.
+    # Drop the strict buildPhase entry first, then declare a wider one.
+    declared = exception_set.instance_variable_get(:@attributes) || []
+    declared.reject! { |attribute| attribute.plist_name == 'buildPhase' }
+    exception_set.send(:has_one, :build_phase, phases)
+
+    # Newer Xcode writes this key. Keep it so a save does not drop it.
+    unless declared.map(&:plist_name).include?('attributesByRelativePath')
+      exception_set.send(:attribute, :attributes_by_relative_path, Hash)
+    end
+    exception_set.instance_variable_set(:@full_attributes, nil)
+
+    # `display_name` calls `build_phase.name`, and a sources or headers phase
+    # has no name. Use a fixed label: it only feeds comments in the project.
+    exception_set.class_eval do
+      def display_name
+        'File system synchronized group build phase exceptions'
+      end
+    end
+
+    puts '==> xcodeproj: buildPhase accepts every build phase class in synchronized group exception sets'
+  end
+end
+
+ExtraToolsXcodeprojCompatibility.apply!
 
 root = File.expand_path('..', __dir__)
 lc   = File.join(root, 'Sources/LiveContainer/Upstream')
@@ -53,6 +105,7 @@ tab_insert = [
   "#{tab_indent}    .tag(LCTabIdentifier.extraTools)",
   '',
 ].join("\n")
+
 def patch(path, marker, before, after, label)
   abort "error: #{path} not found" unless File.exist?(path)
   text = File.read(path)
@@ -85,8 +138,8 @@ group.set_path(File.join('..', '..', 'ExtraTools'))
 
 added = 0
 Dir.glob(File.join(ext, '**', '*.swift')).sort.each do |path|
-  name = File.basename(path)
-  ref  = group.files.find { |f| File.basename(f.path.to_s) == name } || group.new_reference(path)
+  relative = path.sub("#{ext}/", '')
+  ref = group.files.find { |f| f.path == relative } || group.new_reference(relative)
   next if target.source_build_phase.files.any? { |bf| bf.file_ref == ref }
 
   target.add_file_references([ref])
@@ -108,16 +161,22 @@ end
 
 # Bundle files: Loopback.conf and SideStore.conf are copied into
 # LiveContainer/Resources by scripts/build-ipa.sh before this script runs.
-resources_group = project.main_group.find_subpath('Resources', true)
-resources_group.set_source_tree('<group>')
-resources_group.set_path('Resources')
+# Upstream's "Resources" folder is a file system synchronized group, so the
+# files get their own plain group and resource entries instead of being added
+# under that synchronized group.
+configs_group = project.main_group.find_subpath('ExtraToolsConfigs', false)
+unless configs_group
+  configs_group = project.main_group.new_group('ExtraToolsConfigs', 'Resources')
+end
+configs_group.set_source_tree('<group>')
+configs_group.set_path('Resources')
 
 %w[Loopback.conf SideStore.conf].each do |conf|
   path = File.join(lc, 'Resources', conf)
   abort "error: #{path} missing (run scripts/build-ipa.sh)" unless File.exist?(path)
   next if target.resources_build_phase.files.any? { |bf| File.basename(bf.file_ref&.path.to_s) == conf }
 
-  ref = resources_group.new_reference(path)
+  ref = configs_group.files.find { |f| f.path == conf } || configs_group.new_reference(conf)
   target.add_resources([ref])
   puts "==> bundled #{conf}"
 end

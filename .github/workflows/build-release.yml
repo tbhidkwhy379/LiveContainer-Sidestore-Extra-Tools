@@ -96,9 +96,11 @@ jobs:
             SideStore `LiveContainerSupport`). Extra Tools is original code in
             this repository, licensed AGPL-3.0.
 
-            **Functions:** Side by Side, Pairing (shared with SideStore), JIT,
-            Entitlements, Location. Plus WireGuard `Loopback.conf` export in
-            Extra Tools settings.
+            **Functions:** Side by Side (send an `.ipa` to a nearby iPhone),
+            Pairing (self-pair on device, shared with SideStore), Entitlements
+            (extra memory, Game Center and more), Location (map pin, live
+            simulated GPS). Plus WireGuard `Loopback.conf` export in Extra
+            Tools settings.
 
             **Install:** use Impactor or iloader, then import `Loopback.conf` in
             WireGuard (App Store) and turn on SideStore's EMProxy (WireGuard)
