@@ -28,6 +28,8 @@ gem install xcodeproj --no-document
 ruby "$ROOT/scripts/integrate-extratools.rb"
 
 echo "==> [3/3] Archive unsigned"
+LOG="$BUILD/xcodebuild.log"
+set +e
 xcodebuild archive \
   -project "$LC/LiveContainer.xcodeproj" \
   -scheme "$APP_NAME" \
@@ -40,7 +42,24 @@ xcodebuild archive \
   CODE_SIGN_IDENTITY="" \
   AD_HOC_CODE_SIGNING_ALLOWED=YES \
   DEVELOPMENT_TEAM=AAAAAAAAAA \
-  IPHONEOS_DEPLOYMENT_TARGET="$HOST_DEPLOYMENT_TARGET"
+  IPHONEOS_DEPLOYMENT_TARGET="$HOST_DEPLOYMENT_TARGET" \
+  2>&1 | tee "$LOG"
+STATUS=${PIPESTATUS[0]}
+set -e
+
+if [ "$STATUS" -ne 0 ]; then
+  echo "error: xcodebuild archive failed with exit code $STATUS" >&2
+  # Put the first real compiler errors in the run annotations, so the log is
+  # readable without a GitHub sign-in.
+  grep -m 10 -E "error:|The following build commands failed" "$LOG" \
+    | while IFS= read -r line; do
+        line="${line//\%/%25}"
+        line="${line//$'\r'/%0D}"
+        line="${line//$'\n'/%0A}"
+        echo "::error title=xcodebuild::$line"
+      done
+  exit "$STATUS"
+fi
 
 APP="$ARCHIVE/Products/Applications/$APP_NAME.app"
 test -d "$APP" || { echo "error: $APP not in the archive" >&2; exit 1; }
