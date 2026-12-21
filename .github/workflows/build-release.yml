@@ -37,21 +37,14 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
-
-      - name: Install rustup and the iOS Rust target
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain stable
-          . "$HOME/.cargo/env"
-          rustup target add aarch64-apple-ios
-          rustup show active-toolchain
+          ruby --version
 
       - name: Fetch pinned sources
         env:
           GH_TOKEN: ${{ secrets.github_token }}
         run: bash scripts/fetch-sources.sh
 
-      - name: Build, strip and package
+      - name: Build and package
         run: bash scripts/build-ipa.sh
 
       - name: Check the .ipa
@@ -60,6 +53,9 @@ jobs:
           unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/$HOST_NAME"
           unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework"
           unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/Loopback.conf"
+          unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/SideStore.conf"
+          # The Extra Tools tab must be in the host binary, in the same .app.
+          unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/$HOST_NAME" | strings | grep -q "Function Menu"
 
       - name: Upload the .ipa as an artifact
         uses: actions/upload-artifact@v4
@@ -79,9 +75,6 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Download the .ipa artifact
         uses: actions/download-artifact@v4
         with:
@@ -96,30 +89,27 @@ jobs:
           files: UnifiedSideloadHost.ipa
           fail_on_unmatched_files: true
           body: |
-            Unified **LiveContainer + SideStore + SideInstaller** host, unsigned.
+            One unsigned `.ipa`: **LiveContainer + SideStore** with the built-in
+            **Extra Tools** module. No second `.ipa`.
 
-            Built from:
-            - LiveContainer `${{ github.sha }}` pin in `Configs/pins.env`
-            - SideStore `LiveContainerSupport` branch
-            - SideInstaller, stripped to `Tools` and `About`
+            Built from the pins in `Configs/pins.env` (LiveContainer host and
+            SideStore `LiveContainerSupport`). Extra Tools is original code in
+            this repository, licensed AGPL-3.0.
 
-            **Bundled modules:** LiveContainer host, built-in SideStore, and
-            SideInstaller Tools + About. No `Install` tab and no `My apps` tab.
+            **Functions:** Side by Side, Pairing (shared with SideStore), JIT,
+            Entitlements, Location. Plus WireGuard `Loopback.conf` export in
+            Extra Tools settings.
 
-            **Install:** use Impactor or iloader, then import
-            `Configs/Loopback.conf` into WireGuard (App Store) and turn on
-            SideStore's EMProxy (WireGuard) Server.
+            **Install:** use Impactor or iloader, then import `Loopback.conf` in
+            WireGuard (App Store) and turn on SideStore's EMProxy (WireGuard)
+            Server.
 
-            Licenses: AGPL-3.0 for this project, LiveContainer and SideStore.
-            SideInstaller is source-available and non-commercial — read
-            `Licenses/THIRD_PARTY_NOTICES.md` before you redistribute this
-            binary.
+            Licenses: AGPL-3.0 for this project, LiveContainer, SideStore and
+            Extra Tools. See `Licenses/THIRD_PARTY_NOTICES.md`.
         env:
           GITHUB_TOKEN: ${{ secrets.github_token }}
 
-      - name: Upload the .ipa to the release
-        run: |
-          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'
-          gh release upload "$GITHUB_REF_NAME" UnifiedSideloadHost.ipa --clobber
+      - name: Check the release asset
+        run: gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'
         env:
           GH_TOKEN: ${{ secrets.github_token }}

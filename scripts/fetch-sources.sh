@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fetch the three upstream projects at the pinned commits into Sources/.
+# Fetch the upstream projects at the pinned commits into Sources/.
 # Fail fast on any error. No retries and no sleep loops.
 set -euo pipefail
 
@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 . "$ROOT/Configs/pins.env"
 
 fetch() {
-  local name="$1" repo="$2" ref="$3" sha="$4" dest="$5"
+  local name="$1" repo="$2" sha="$3" dest="$4"
   echo "==> $name"
   if [ -d "$dest/.git" ]; then
     git -C "$dest" fetch --depth 1 origin "$sha"
@@ -30,12 +30,10 @@ fetch() {
   echo "    $name at $head"
 }
 
-fetch LiveContainer "$LIVECONTAINER_REPO" "$LIVECONTAINER_REF" "$LIVECONTAINER_SHA" \
+fetch LiveContainer "$LIVECONTAINER_REPO" "$LIVECONTAINER_SHA" \
   "$ROOT/Sources/LiveContainer/Upstream"
-fetch SideStore "$SIDESTORE_REPO" "$SIDESTORE_REF" "$SIDESTORE_SHA" \
+fetch SideStore "$SIDESTORE_REPO" "$SIDESTORE_SHA" \
   "$ROOT/Sources/SideStore/Upstream"
-fetch SideInstaller "$SIDEINSTALLER_REPO" "$SIDEINSTALLER_REF" "$SIDEINSTALLER_SHA" \
-  "$ROOT/Sources/SideInstaller/Upstream"
 
 echo "==> Submodules"
 # LiveContainer: fishhook + litehook. SideStore: minimuxer + SideSign.
