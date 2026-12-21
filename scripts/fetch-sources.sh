@@ -3,6 +3,9 @@
 # Fail fast on any error. No retries and no sleep loops.
 set -euo pipefail
 
+# A failure becomes a run annotation, because the job log needs a sign-in.
+trap 'echo "::error title=fetch-sources::line $LINENO failed (exit $?)"' ERR
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../Configs/pins.env
 . "$ROOT/Configs/pins.env"
