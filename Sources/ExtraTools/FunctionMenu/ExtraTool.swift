@@ -29,9 +29,9 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
     var subtitle: String {
         switch self {
         case .sideBySide: return "Sideload to a nearby device"
-        case .pairing: return "Self-pair once, shared with SideStore"
+        case .pairing: return "One pairing file for SideStore"
         case .entitlements: return "Extra memory, Game Center and more"
-        case .location: return "Live simulated GPS on the map"
+        case .location: return "Map pin, coordinates and GPX"
         }
     }
 

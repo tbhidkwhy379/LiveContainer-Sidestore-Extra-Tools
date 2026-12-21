@@ -62,7 +62,12 @@ final class IPAInstaller: NSObject, ObservableObject {
         fileName = stagedFile.lastPathComponent
         progress = 0
         sentBytes = 0
-        totalBytes = Int64((try? FileManager.default.attributesOfItem(atPath: stagedFile.path))?[.size] as? NSNumber ?? 0)
+        if let attributes = try? FileManager.default.attributesOfItem(atPath: stagedFile.path),
+           let size = attributes[.size] as? NSNumber {
+            totalBytes = size.int64Value
+        } else {
+            totalBytes = 0
+        }
 
         guard let url = URL(string: "http://\(peer.localHostName):\(port)/install") else {
             state = .failed("The address of \(peer.name) is not valid.")

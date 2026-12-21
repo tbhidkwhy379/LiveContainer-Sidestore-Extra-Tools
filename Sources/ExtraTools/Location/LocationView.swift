@@ -5,14 +5,17 @@
 //  Copyright (C) 2026 the Unified Sideload Host contributors.
 //  Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 //
-//  Interactive location spoofing: pick a point on the map, drag the pin, type
-//  coordinates, or use a preset. The chosen position stays in step with the
-//  map and can be sent to the device over the loopback tunnel, shared as GPX,
-//  or cleared so the device reports its real position again.
+//  Pick a position on the map, drag the pin, type coordinates, or use a
+//  preset. The chosen position can be saved, copied, or shared as a GPX file.
+//
+//  Changing the position the device reports needs the device's developer
+//  services. This build does not link them, so the page says what is needed
+//  instead of pretending to send a request.
 //
 
 import SwiftUI
 import MapKit
+import UIKit
 
 struct SimulatedLocation: Equatable {
     var latitude: Double
@@ -63,8 +66,6 @@ enum GPXExporter {
 }
 
 struct LocationView: View {
-    @StateObject private var simulator = LocationSimulator()
-
     @State private var latitude = "37.3349"
     @State private var longitude = "-122.0090"
     @State private var pin = CLLocationCoordinate2D(latitude: 37.3349, longitude: -122.0090)
@@ -75,7 +76,6 @@ struct LocationView: View {
         )
     )
     @State private var dragMovesPin = true
-    @State private var endpoint = LocationSimulator.defaultEndpoint
 
     @State private var exported: ExtraToolsExportedProfile?
     @State private var message: String?
@@ -100,7 +100,7 @@ struct LocationView: View {
                 inputCard
                 presetsCard
                 actionsCard
-                statusCard
+                requirementCard
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 28)
@@ -146,7 +146,7 @@ struct LocationView: View {
 
                 Text(dragMovesPin
                      ? "Drag anywhere on the map to move the pin. Tap to jump."
-                     : "Tap or long-press the map to move the pin. Drag to move the map.")
+                     : "Tap the map to move the pin. Drag to move the map.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -157,7 +157,7 @@ struct LocationView: View {
     @ViewBuilder
     private func mapView(proxy: MapProxy) -> some View {
         let map = Map(position: $camera) {
-            Annotation("Simulated", coordinate: pin) {
+            Annotation("Selected", coordinate: pin) {
                 Image(systemName: "mappin.circle.fill")
                     .font(.system(size: 30))
                     .foregroundStyle(.red)
@@ -215,17 +215,6 @@ struct LocationView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-
-                HStack(spacing: 10) {
-                    Text("Helper")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("127.0.0.1:51820", text: $endpoint)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.caption.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                }
             }
         }
     }
@@ -259,21 +248,15 @@ struct LocationView: View {
         ExtraToolsCard {
             VStack(spacing: 12) {
                 ExtraToolsPrimaryButton(
-                    title: "Apply simulated location",
-                    systemImage: "location.fill",
-                    tint: .green,
-                    isEnabled: location != nil && !simulator.state.isBusy
+                    title: "Copy coordinates",
+                    systemImage: "doc.on.doc",
+                    tint: .blue,
+                    isEnabled: location != nil
                 ) {
-                    if let location { simulator.apply(location, endpoint: endpoint) }
-                }
-
-                ExtraToolsPrimaryButton(
-                    title: "Reset to Real Location",
-                    systemImage: "location.slash",
-                    tint: .orange,
-                    isEnabled: !simulator.state.isBusy
-                ) {
-                    simulator.clear(endpoint: endpoint)
+                    if let location {
+                        UIPasteboard.general.string = location.text
+                        message = "Copied \(location.text)."
+                    }
                 }
 
                 ExtraToolsPrimaryButton(title: "Save position", systemImage: "mappin.and.ellipse", tint: .teal, isEnabled: location != nil) {
@@ -287,21 +270,26 @@ struct LocationView: View {
         }
     }
 
-    private var statusCard: some View {
+    private var requirementCard: some View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 10) {
-                Label("Device state", systemImage: "info.circle")
+                Label("What applying a position needs", systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
 
-                Text(simulator.state.text)
-                    .font(.footnote)
-                    .foregroundStyle(simulatorColor)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("""
+                This page does not send the position to the device. Changing the position that \
+                iOS reports needs the device's developer services, and this build does not link them.
 
-                Text("Applying a position needs the loopback helper on the tunnel. Without the helper, the device keeps its real position.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                To apply or clear a simulated position, use a helper that talks to those services, \
+                for example the idevicesimulate tool from libimobiledevice on a computer that is \
+                paired with the device. That helper is not part of this app.
+
+                The map, the pin, the coordinates, the presets, the saved point and the GPX file \
+                all work without a helper.
+                """)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -317,14 +305,6 @@ struct LocationView: View {
                 .keyboardType(.numbersAndPunctuation)
                 .textFieldStyle(.roundedBorder)
                 .font(.body.monospaced())
-        }
-    }
-
-    private var simulatorColor: Color {
-        switch simulator.state {
-        case .applied, .cleared: return ExtraToolsTheme.success
-        case .failed: return ExtraToolsTheme.warning
-        default: return .secondary
         }
     }
 

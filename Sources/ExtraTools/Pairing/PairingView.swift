@@ -11,7 +11,6 @@ import UniformTypeIdentifiers
 
 struct PairingView: View {
     @ObservedObject var controller: PairingController
-    @StateObject private var selfPairing = SelfPairingService()
     @State private var showsImporter = false
 
     var body: some View {
@@ -20,7 +19,7 @@ struct PairingView: View {
                 ExtraToolsToolHeader(tool: .pairing)
 
                 statusCard
-                generateCard
+                setupCard
                 actionsCard
                 if !controller.files.isEmpty {
                     filesCard
@@ -60,9 +59,6 @@ struct PairingView: View {
             Text(controller.errorMessage ?? "")
         }
         .onAppear { controller.refresh() }
-        .onChange(of: selfPairing.state) { _, newState in
-            if newState == .done { controller.refresh() }
-        }
     }
 
     private var statusCard: some View {
@@ -78,9 +74,10 @@ struct PairingView: View {
                             .font(ExtraToolsTheme.titleFont())
                         Text(controller.isReadyForSideStore
                              ? "Ready for SideStore"
-                             : "Generate a record on this device, or import one.")
+                             : "Finish SideStore pairing, or import one file.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 0)
                 }
@@ -102,43 +99,33 @@ struct PairingView: View {
         }
     }
 
-    private var generateCard: some View {
+    private var setupCard: some View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Self-pair on this device")
+                Text("Get the pairing file")
                     .font(ExtraToolsTheme.titleFont())
 
-                Text("Extra Tools asks the on-device tunnel for a new pair record and saves it where SideStore reads it. No computer is needed after the first sideload.")
+                Text("""
+                Extra Tools does not create the pairing record. A pairing record comes from the \
+                device's pairing service, and the built-in SideStore runs the pairing during its \
+                own setup.
+
+                Open the built-in SideStore, sign in and finish its setup. When SideStore has its \
+                pairing file, tap Refresh here: Extra Tools reads the same file from SideStore's \
+                Documents folder, so you do not copy it by hand.
+                """)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                ExtraToolsPrimaryButton(title: "Refresh", systemImage: "arrow.clockwise", tint: .blue) {
+                    controller.refresh()
+                }
+
+                Text("Already have a file from another device? Import it below.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if selfPairing.state.isBusy {
-                    ProgressView()
-                    Text(selfPairing.detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if !selfPairing.detail.isEmpty {
-                    Text(selfPairing.detail)
-                        .font(.caption)
-                        .foregroundStyle(selfPairing.state == .done ? ExtraToolsTheme.success : ExtraToolsTheme.warning)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if selfPairing.state.isBusy {
-                    ExtraToolsPrimaryButton(title: "Stop", systemImage: "stop.circle", tint: .red) {
-                        selfPairing.cancel()
-                    }
-                } else {
-                    ExtraToolsPrimaryButton(
-                        title: controller.isReadyForSideStore ? "Re-pair on this device" : "Generate pairing on this device",
-                        systemImage: "link.badge.plus",
-                        tint: .blue
-                    ) {
-                        selfPairing.generate()
-                    }
-                }
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -163,7 +150,7 @@ struct PairingView: View {
                     controller.useInSideStore()
                 }
 
-                Text("Use in SideStore copies the saved file again and asks SideStore to reload. Quit the built-in SideStore before you re-pair if it is open.")
+                Text("Use in SideStore copies the saved file again and asks SideStore to reload. Quit the built-in SideStore before you replace the file if it is open.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -229,12 +216,13 @@ struct PairingView: View {
                     .font(.subheadline.weight(.semibold))
                 Text("""
                 A pairing file is made once. After the first sideload you do not need a computer. \
-                Generate it on this device, import one you already have, or share it from another device. \
-                Extra Tools saves it where SideStore reads it, so you do not set it up twice.
+                Import the file SideStore already made, import one you keep elsewhere, or share it \
+                from another device. Extra Tools saves it where SideStore reads it, so you do not \
+                set it up twice.
 
-                The on-device generator writes the lockdown record, PairingFile_Lockdown.plist. \
-                The RemotePairing record needs the tunnel's remote pairing service. Keep the file private: \
-                it can pair this device. It is stored with file protection and never written to UserDefaults.
+                PairingFile_RemoteRP.plist and PairingFile_Lockdown.plist are both accepted. Keep the \
+                file private: it can pair this device. It is stored with file protection and never \
+                written to UserDefaults.
                 """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)

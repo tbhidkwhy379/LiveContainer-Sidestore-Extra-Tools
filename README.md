@@ -24,9 +24,9 @@ Header: **Function Menu**. Four functions, nothing else.
 | Function | What it does |
 |---|---|
 | **Side by Side** | Finds another iPhone nearby over local Wi-Fi or peer-to-peer Wi-Fi, shows its connection state, checks the pairing file and the EMProxy tunnel, takes an `.ipa` from the document picker and sends it to that device with a live byte and percent progress bar. |
-| **Pairing** | Generates a fresh pairing record on the device itself over the loopback tunnel, writes `PairingFile_Lockdown.plist` into SideStore's Documents folder, keeps a copy in `Documents/ExtraTools/Pairing`, and asks SideStore to reload. Also imports, validates, shares and removes a file, and shows **Paired / Ready for SideStore** with **Use in SideStore** / **Re-pair**. |
+| **Pairing** | One pairing file for the host and SideStore. Reads the file the built-in SideStore made, imports one you already have, validates it, keeps a copy in `Documents/ExtraTools/Pairing`, writes it into SideStore's Documents folder, shares or removes it, and asks SideStore to reload. Shows **Paired / Ready for SideStore** with **Use in SideStore**. Extra Tools does not create pairing records itself. |
 | **Entitlements** | Toggles the extra capabilities a sideloaded app can ask for — **Increased Memory Limit**, extended virtual addressing, **Game Center**, HealthKit, HomeKit, multipath networking, Wi-Fi info and debugging — then exports a real `.entitlements` property list. An imported profile or plist fills the toggles and lists unknown keys. |
-| **Location** | Interactive **MapKit** map. Drag anywhere to move the pin, or tap/long-press to jump. The pin stays in step with the latitude and longitude fields. Sends and clears a simulated position through the loopback helper, keeps presets and validation, shares GPX, and has **Reset to Real Location**. |
+| **Location** | Interactive **MapKit** map. Drag anywhere to move the pin, or tap to jump. The pin stays in step with the latitude and longitude fields. Presets, validation, save, copy coordinates and a real GPX export. Applying the position to the device needs a helper, which this build does not include. |
 
 Settings (gear): keychain mode for Apple Account storage, `Loopback.conf`
 export, pairing location, version and license.
@@ -62,21 +62,21 @@ the receiver at `http://<device>.local:<port>/install` as an
 `application/octet-stream` body. `NSLocalNetworkUsageDescription` and
 `NSBonjourServices` are added to the app's `Info.plist` during the build.
 
-**Pairing.** The service opens a TCP connection to `127.0.0.1:62078`, sends one
-lockdownd `Pair` property list with a stable `HostID` and `SystemBUID`, reads one
-reply, checks the record, and installs it into SideStore's Documents folder. The
-request has a 20-second one-shot timeout. There is no polling and no retry loop.
+**Pairing.** Extra Tools works on the file, not on the device. It reads
+`PairingFile_RemoteRP.plist` and `PairingFile_Lockdown.plist` from SideStore's
+Documents folder, checks the key set before it copies anything, writes the file
+back, and posts the `com.SideStore.PairingFileChanged` Darwin notification. It
+opens no network connection and sends no pairing request.
 
 **Entitlements.** The toggles map to real entitlement keys. The export is a
 standard XML `.entitlements` file. Extra Tools writes the file; it does not sign
 apps. A sideloaded app keeps its old rights until it is signed again with the
 file.
 
-**Location.** The map, the pin, the text fields, the presets, the validation and
-the GPX export all work offline. **Apply simulated location** posts
-`{"latitude":…,"longitude":…,"clear":false}` to `http://<helper>/location`, and
-**Reset to Real Location** posts `{"clear":true}`. The default helper address is
-`127.0.0.1:51820` and the field is editable.
+**Location.** The map, the pin, the text fields, the presets, the validation, the
+saved point, the copied coordinates and the GPX export all work offline. The page
+opens no network connection. It states what a real apply needs, and does not
+pretend to send a position.
 
 ---
 
@@ -148,9 +148,9 @@ unofficial-site warning.
 5. **Finish SideStore.** Sign in, open My apps, tap Refresh All.
 6. **Import the certificate into LiveContainer.** Settings › Import Certificate
    from SideStore.
-7. **Pair once.** Extra Tools › Pairing, then *Generate pairing on this device*
-   or import a file, and tap *Use in SideStore*. SideStore and Extra Tools now
-   use the same file.
+7. **Get the pairing file.** SideStore makes it while it finishes its own setup.
+   Then open Extra Tools › Pairing and tap *Refresh*; or import a file you keep
+   elsewhere. Tap *Use in SideStore* if the file needs to be copied back.
 
 ---
 
@@ -231,15 +231,16 @@ loops, fail fast.
   `.ipa` picker and the upload with progress are implemented. The nearby iPhone
   must run a receiver that accepts `POST /install` and signs the app; this
   repository does not ship that receiver.
-- **Self-pairing needs the loopback muxer.** The generator sends a lockdownd
-  `Pair` request to `127.0.0.1:62078`. If the tunnel does not expose that port,
-  the page says so and the user can still import a file. The
-  `PairingFile_RemoteRP.plist` record needs the RemotePairing service, which
-  this build does not link.
-- **Location apply needs the loopback helper.** The map, pin, fields, presets,
-  validation, GPX export and save all work offline. Applying or clearing needs a
-  helper that answers `POST /location` on the tunnel; without it the page
-  reports the failure and nothing changes on the device.
+- **Pairing records come from SideStore or from a file.** The built-in SideStore
+  runs the device pairing during its own setup and writes
+  `PairingFile_RemoteRP.plist` / `PairingFile_Lockdown.plist` in its Documents
+  folder. Extra Tools reads that file, or one you import. It does not link a
+  pairing or tunnel library, so it cannot create a record itself.
+- **Location apply needs a helper.** The map, pin, fields, presets, validation,
+  GPX export, save and copy all work offline. Changing the position that iOS
+  reports needs the device's developer services. Use a helper that talks to
+  them, for example `idevicesimulate` from libimobiledevice on a paired
+  computer. That helper is not part of this app.
 - **Entitlements are written, not applied.** A new `.entitlements` file only
   takes effect when the app is signed again.
 - **SideStore reload** uses a Darwin notification named
