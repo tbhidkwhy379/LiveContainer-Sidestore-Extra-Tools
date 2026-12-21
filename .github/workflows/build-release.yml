@@ -82,14 +82,17 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/SideStore.conf"
           check_entry "Payload/$HOST_NAME.app/Frameworks/"
 
-          # The Extra Tools strings compile into the Extra Tools module, which the
-          # LiveContainerSwiftUI framework target builds. Look in both binaries.
-          if unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/$HOST_NAME" | strings | grep -q "Function Menu"; then
-            echo "ok: Function Menu in the app binary"
-          elif unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI" | strings | grep -q "Function Menu"; then
-            echo "ok: Function Menu in the framework binary"
+          # The Extra Tools code compiles into the LiveContainerSwiftUI framework
+          # target, so look in both binaries. Swift stores strings shorter than
+          # 16 bytes inline, so check a longer Extra Tools subtitle instead of a
+          # short title.
+          marker="Sideload to a nearby device"
+          if unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/$HOST_NAME" | strings | grep -q "$marker"; then
+            echo "ok: $marker in the app binary"
+          elif unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI" | strings | grep -q "$marker"; then
+            echo "ok: $marker in the framework binary"
           else
-            echo "::error title=ipa-check::the Function Menu string is in neither binary"
+            echo "::error title=ipa-check::the Extra Tools marker string is in neither binary"
             missing=1
           fi
 
