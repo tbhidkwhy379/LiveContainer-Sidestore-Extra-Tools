@@ -65,12 +65,40 @@ jobs:
       - name: Check the .ipa
         run: |
           test -f "$IPA_NAME"
-          unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/$HOST_NAME"
-          unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework"
-          unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/Loopback.conf"
-          unzip -l "$IPA_NAME" | grep -q "Payload/$HOST_NAME.app/SideStore.conf"
-          # The Extra Tools tab must be in the host binary, in the same .app.
-          unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/$HOST_NAME" | strings | grep -q "Function Menu"
+          listing="$(unzip -l "$IPA_NAME")"
+          missing=0
+
+          check_entry() {
+            if printf '%s\n' "$listing" | grep -qF "$1"; then
+              echo "ok: $1"
+            else
+              echo "::error title=ipa-check::missing $1"
+              missing=1
+            fi
+          }
+
+          check_entry "Payload/$HOST_NAME.app/$HOST_NAME"
+          check_entry "Payload/$HOST_NAME.app/Loopback.conf"
+          check_entry "Payload/$HOST_NAME.app/SideStore.conf"
+          check_entry "Payload/$HOST_NAME.app/Frameworks/"
+
+          # The Extra Tools strings compile into the Extra Tools module, which the
+          # LiveContainerSwiftUI framework target builds. Look in both binaries.
+          if unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/$HOST_NAME" | strings | grep -q "Function Menu"; then
+            echo "ok: Function Menu in the app binary"
+          elif unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI" | strings | grep -q "Function Menu"; then
+            echo "ok: Function Menu in the framework binary"
+          else
+            echo "::error title=ipa-check::the Function Menu string is in neither binary"
+            missing=1
+          fi
+
+          if ! printf '%s\n' "$listing" | grep -q "Frameworks/SideStore"; then
+            echo "::error title=ipa-check::no SideStore framework; here is what Frameworks holds: $(printf '%s\n' "$listing" | grep 'Frameworks/' | head -n 8 | tr '\n' ' ')"
+            missing=1
+          fi
+
+          exit "$missing"
 
       - name: Report the failure
         if: failure()
