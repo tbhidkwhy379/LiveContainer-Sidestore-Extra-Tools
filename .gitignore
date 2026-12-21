@@ -1,0 +1,9 @@
+build/
+DerivedData/
+*.xcarchive
+*.xcarchive.tar
+*.ipa
+Sources/*/Upstream/
+Sources/SideInstaller/Stripped/
+.DS_Store
+__pycache__/
