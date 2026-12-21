@@ -72,6 +72,20 @@ jobs:
           # The Extra Tools tab must be in the host binary, in the same .app.
           unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/$HOST_NAME" | strings | grep -q "Function Menu"
 
+      - name: Report the failure
+        if: failure()
+        run: |
+          # One annotation tells which step stopped the build, because the log
+          # itself needs a GitHub sign-in to read.
+          for f in fetch.log build/integrate.log build/xcodebuild.log; do
+            if [ -f "$f" ]; then
+              echo "::error title=diagnostics::$f has $(wc -l < "$f") lines; last: $(tail -n 1 "$f")"
+            else
+              echo "::error title=diagnostics::$f was not written"
+            fi
+          done
+          echo "::error title=diagnostics::project exists: $(test -d Sources/LiveContainer/Upstream/LiveContainer.xcodeproj && echo yes || echo no), ipa exists: $(test -f "$IPA_NAME" && echo yes || echo no)"
+
       - name: Upload the .ipa as an artifact
         uses: actions/upload-artifact@v4
         with:
