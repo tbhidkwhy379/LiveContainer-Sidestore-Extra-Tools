@@ -5,6 +5,9 @@
 #   3. archive the host unsigned and package Payload/ into UnifiedSideloadHost.ipa
 set -euo pipefail
 
+# Any unhandled failure becomes a run annotation with its line number.
+trap 'echo "::error title=build-ipa::command failed at line $LINENO (exit $?)"' ERR
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../Configs/pins.env
 . "$ROOT/Configs/pins.env"
@@ -25,7 +28,24 @@ test -f "$LC/Resources/Loopback.conf" || { echo "error: Loopback.conf not copied
 
 echo "==> [2/3] Add Extra Tools to the host target"
 gem install xcodeproj --no-document
-ruby "$ROOT/scripts/integrate-extratools.rb"
+
+# Keep the output of the project edit. On failure, the last lines go into the
+# run annotations: the job log itself needs a GitHub sign-in to read.
+INTEGRATE_LOG="$BUILD/integrate.log"
+set +e
+ruby "$ROOT/scripts/integrate-extratools.rb" 2>&1 | tee "$INTEGRATE_LOG"
+INTEGRATE_STATUS=${PIPESTATUS[0]}
+set -e
+if [ "$INTEGRATE_STATUS" -ne 0 ]; then
+  echo "error: the project edit failed with exit code $INTEGRATE_STATUS" >&2
+  tail -n 8 "$INTEGRATE_LOG" | while IFS= read -r line; do
+    line="${line//\%/%25}"
+    line="${line//$'\r'/%0D}"
+    line="${line//$'\n'/%0A}"
+    echo "::error title=integrate-extratools::$line"
+  done
+  exit "$INTEGRATE_STATUS"
+fi
 
 echo "==> [3/3] Archive unsigned"
 LOG="$BUILD/xcodebuild.log"
