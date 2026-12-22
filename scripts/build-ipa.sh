@@ -32,11 +32,12 @@ gem install xcodeproj --no-document
 # Keep the output of the project edit. On failure, the last lines go into the
 # run annotations: the job log itself needs a GitHub sign-in to read.
 INTEGRATE_LOG="$BUILD/integrate.log"
-set +e
-ruby "$ROOT/scripts/integrate-extratools.rb" 2>&1 | tee "$INTEGRATE_LOG"
-INTEGRATE_STATUS=${PIPESTATUS[0]}
-set -e
-if [ "$INTEGRATE_STATUS" -ne 0 ]; then
+# Run the pipeline in an `if`: the ERR trap runs a command of its own, and that
+# would overwrite PIPESTATUS before we read the real exit status.
+if ruby "$ROOT/scripts/integrate-extratools.rb" 2>&1 | tee "$INTEGRATE_LOG"; then
+  echo "    project edit ok"
+else
+  INTEGRATE_STATUS=$?
   echo "error: the project edit failed with exit code $INTEGRATE_STATUS" >&2
   tail -n 8 "$INTEGRATE_LOG" | while IFS= read -r line; do
     line="${line//\%/%25}"
@@ -49,8 +50,7 @@ fi
 
 echo "==> [3/3] Archive unsigned"
 LOG="$BUILD/xcodebuild.log"
-set +e
-xcodebuild archive \
+if xcodebuild archive \
   -project "$LC/LiveContainer.xcodeproj" \
   -scheme "$APP_NAME" \
   -sdk iphoneos \
@@ -63,11 +63,10 @@ xcodebuild archive \
   AD_HOC_CODE_SIGNING_ALLOWED=YES \
   DEVELOPMENT_TEAM=AAAAAAAAAA \
   IPHONEOS_DEPLOYMENT_TARGET="$HOST_DEPLOYMENT_TARGET" \
-  2>&1 | tee "$LOG"
-STATUS=${PIPESTATUS[0]}
-set -e
-
-if [ "$STATUS" -ne 0 ]; then
+  2>&1 | tee "$LOG"; then
+  echo "    archive ok"
+else
+  STATUS=$?
   echo "error: xcodebuild archive failed with exit code $STATUS" >&2
   # Put the first real compiler errors in the run annotations, so the log is
   # readable without a GitHub sign-in.

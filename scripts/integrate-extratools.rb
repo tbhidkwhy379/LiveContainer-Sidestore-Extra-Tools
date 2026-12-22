@@ -138,14 +138,14 @@ patch(TABVIEW, 'ExtraToolsRootView()', tab_anchor, tab_insert + tab_anchor, 'Ext
 APP_GROUP_LOOKUP = File.join(lc, 'LiveContainer/LCSharedUtils.m')
 GUEST_FS_HOOK = File.join(lc, 'LiveContainer/Tweaks/NSFileManager+GuestHooks.m')
 
-group_list_before = <<~'OBJ'
+group_list_before = <<'OBJ'
         NSArray* possibleAppGroups = @[
             [@"group.com.SideStore.SideStore" stringByAppendingPathExtension:[self teamIdentifier]],
             [@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:[self teamIdentifier]]
         ];
 OBJ
 
-group_list_after = <<~'OBJ'
+group_list_after = <<'OBJ'
         // stringByAppendingPathExtension: raises on a nil team id, and an
         // unsigned build has no team id. Build the list without that call.
         NSString *team = [self teamIdentifier];
@@ -155,13 +155,13 @@ group_list_after = <<~'OBJ'
         }
 OBJ
 
-hook_return_before = <<~'OBJ'
+hook_return_before = <<'OBJ'
     if([groupIdentifier isEqualToString:[NSClassFromString(@"LCSharedUtils") appGroupID]]) {
         return [NSURL fileURLWithPath: NSUserDefaults.lcAppGroupPath];
     }
 OBJ
 
-hook_return_after = <<~'OBJ'
+hook_return_after = <<'OBJ'
     // lcAppGroupPath is nil when the host has no app group, and
     // -[NSURL fileURLWithPath:] raises on a nil path. Fall through instead.
     NSString *lcGroupPath = NSUserDefaults.lcAppGroupPath;
@@ -170,11 +170,11 @@ hook_return_after = <<~'OBJ'
     }
 OBJ
 
-hook_home_before = <<~'OBJ'
+hook_home_before = <<'OBJ'
         result = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/Documents/Data/AppGroup/%@", getenv("LC_HOME_PATH"), groupIdentifier]];
 OBJ
 
-hook_home_after = <<~'OBJ'
+hook_home_after = <<'OBJ'
         const char *lcHome = getenv("LC_HOME_PATH");
         result = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/Documents/Data/AppGroup/%@", lcHome ? lcHome : "", groupIdentifier]];
 OBJ
