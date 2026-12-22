@@ -119,7 +119,7 @@ jobs:
             echo "::error title=ipa-check::no SideStore URL scheme in Info.plist"
             missing=1
           fi
-          if printf '%s' "$plist" | grep -q "group.com.SideStore.SideStore"; then
+          if printf '%s' "$plist" | grep -q "group.com.unifiedsideload.host"; then
             echo "ok: app group in Info.plist"
           else
             echo "::error title=ipa-check::no app group in Info.plist"

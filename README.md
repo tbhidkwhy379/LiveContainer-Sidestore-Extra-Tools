@@ -56,6 +56,14 @@ Nothing is written to a file or to `UserDefaults`, except non-secret values
 Tools › Settings opens the share sheet with `Loopback.conf` for the WireGuard
 app.
 
+### App groups (no manual setup)
+
+`ALTAppGroups` is set to the neutral default `group.com.unifiedsideload.host`. Signers
+that auto-register groups (SideStore, AltStore) create it with zero user steps.
+When no group is available, LiveContainer, the embedded SideStore and Extra Tools
+fall back to a `SharedGroup` folder inside the app sandbox, so the host still
+launches and the tools stay in sync.
+
 ### Loopback tunnel choice
 
 Extra Tools › Settings, and the Pairing screen, offer two tunnels:

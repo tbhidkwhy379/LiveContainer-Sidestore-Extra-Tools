@@ -148,8 +148,8 @@ LAN_NOTE="Finds another iPhone nearby so you can send an .ipa to it."
 # build has no entitlement at all, so also name the group in Info.plist, as
 # upstream's own CI does. Extra Tools falls back to Documents without it.
 /usr/libexec/PlistBuddy -c "Add :ALTAppGroups array" "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.SideStore.SideStore" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.SideStore.SideStore" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.unifiedsideload.host" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.unifiedsideload.host" "$PLIST"
 
 echo "    app group note: the installer must sign the app with group.com.SideStore.SideStore"
 

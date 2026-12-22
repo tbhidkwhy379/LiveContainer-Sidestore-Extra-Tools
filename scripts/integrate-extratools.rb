@@ -150,7 +150,10 @@ group_list_after = <<'OBJ'
         // unsigned build has no team id. Build the list without that call.
         NSString *team = [self teamIdentifier];
         NSMutableArray<NSString *> *possibleAppGroups = [NSMutableArray array];
-        for (NSString *base in @[@"group.com.SideStore.SideStore", @"group.com.rileytestut.AltStore"]) {
+        // Auto-detect whatever App Group the signer actually granted, plus the
+        // neutral default used by ALTAppGroups. Entitlement fallback below
+        // covers any group the signer adds that is not in this list.
+        for (NSString *base in @[@"group.com.unifiedsideload.host", @"group.com.SideStore.SideStore", @"group.com.rileytestut.AltStore"]) {
             [possibleAppGroups addObject:team.length ? [base stringByAppendingPathExtension:team] : base];
         }
 OBJ
@@ -185,6 +188,31 @@ patch(GUEST_FS_HOOK, 'NSString *lcGroupPath = NSUserDefaults.lcAppGroupPath',
       hook_return_before, hook_return_after, 'guest hook without an app group path')
 patch(GUEST_FS_HOOK, 'const char *lcHome = getenv',
       hook_home_before, hook_home_after, 'guest hook without LC_HOME_PATH')
+
+# Fallback for +[LCSharedUtils appGroupPath] when no App Group entitlement exists.
+app_group_path_before = <<'OBJ'
+    dispatch_once(&onceToken, ^{
+        appGroupPath = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
+    });
+OBJ
+
+app_group_path_after = <<'OBJ'
+    dispatch_once(&onceToken, ^{
+        NSURL *resolved = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
+        if (!resolved) {
+            // No App Group entitlement: use a folder in the app sandbox so
+            // LiveContainer, the embedded SideStore and Extra Tools still share
+            // one location. No crash, no manual group registration.
+            NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
+            resolved = [docs URLByAppendingPathComponent:@"SharedGroup" isDirectory:YES];
+            [NSFileManager.defaultManager createDirectoryAtURL:resolved withIntermediateDirectories:YES attributes:nil error:nil];
+        }
+        appGroupPath = resolved;
+    });
+OBJ
+
+patch(APP_GROUP_LOOKUP, 'appGroupPath = [NSFileManager.defaultManager',
+      app_group_path_before, app_group_path_after, 'app group path fallback')
 
 # ----------------------------------------------------------------- project edit
 
