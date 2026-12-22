@@ -29,26 +29,44 @@ jobs:
           echo "latest=$tag" >> $GITHUB_OUTPUT
           echo "Latest stable SideStore tag: $tag"
 
-      - name: Read pinned SideStore tag
+      - name: Read pinned SideStore ref
         id: pinned
         run: |
           set -euo pipefail
-          pin=$(grep '^SIDESTORE_SHA=' Configs/pins.env | cut -d= -f2- | tr -d '"')
-          echo "pinned=$pin" >> $GITHUB_OUTPUT
-          echo "Pinned SideStore SHA: $pin"
+          ref=$(grep '^SIDESTORE_REF=' Configs/pins.env | cut -d= -f2- | tr -d '"')
+          sha=$(grep '^SIDESTORE_SHA=' Configs/pins.env | cut -d= -f2- | tr -d '"')
+          echo "pinned_ref=$ref" >> $GITHUB_OUTPUT
+          echo "pinned_sha=$sha" >> $GITHUB_OUTPUT
+          echo "Pinned SideStore ref: $ref ($sha)"
+
+      - name: Resolve latest stable tag commit
+        id: tagsha
+        run: |
+          set -euo pipefail
+          tag="${{ steps.latest.outputs.latest }}"
+          sha=$(curl -fsSL "https://api.github.com/repos/SideStore/SideStore/git/ref/tags/$tag"             | python3 -c "import json,sys; d=json.load(sys.stdin); o=d['object']; print(o['sha'])")
+          # annotated tag -> dereference
+          type=$(curl -fsSL "https://api.github.com/repos/SideStore/SideStore/git/ref/tags/$tag"             | python3 -c "import json,sys; print(json.load(sys.stdin)['object']['type'])")
+          if [ "$type" = "tag" ]; then
+            sha=$(curl -fsSL "https://api.github.com/repos/SideStore/SideStore/git/tags/$sha"               | python3 -c "import json,sys; print(json.load(sys.stdin)['object']['sha'])")
+          fi
+          echo "sha=$sha" >> $GITHUB_OUTPUT
+          echo "Latest stable SideStore commit: $sha"
 
       - name: Update the SideStore pin
-        if: steps.latest.outputs.latest != steps.pinned.outputs.pinned
+        if: steps.tagsha.outputs.sha != steps.pinned.outputs.pinned_sha
         run: |
           set -euo pipefail
           new_tag="${{ steps.latest.outputs.latest }}"
-          echo "Updating SideStore pin to $new_tag"
-          python3 - "$new_tag" <<'PY'
+          new_sha="${{ steps.tagsha.outputs.sha }}"
+          echo "Updating SideStore pin to $new_tag ($new_sha)"
+          python3 - "$new_tag" "$new_sha" <<'PY'
           import re, sys
-          tag = sys.argv[1]
+          tag, sha = sys.argv[1], sys.argv[2]
           path = "Configs/pins.env"
           text = open(path).read()
-          text = re.sub(r'^SIDESTORE_SHA=.*$', f'SIDESTORE_SHA="{tag}"', text, flags=re.M)
+          text = re.sub(r'^SIDESTORE_SHA=.*$', f'SIDESTORE_SHA="{sha}"', text, flags=re.M)
+          # keep a human-readable ref comment only via commit; REF stays on the branch used by build.
           open(path, "w").write(text)
           PY
           git config user.name "github-actions[bot]"
