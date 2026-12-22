@@ -36,6 +36,11 @@ jobs:
         with:
           xcode-version: latest
 
+      - name: Install ldid
+        # Fake-signs the built SideStore app and widget so their entitlements
+        # survive the copy into the host. No signing identity is used.
+        run: brew install ldid
+
       - name: Show tool versions
         run: |
           xcodebuild -version
@@ -83,6 +88,9 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/Frameworks/"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerShared.framework/LiveContainerShared"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
+          check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/SideStore"
+          check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/LCAppInfo.plist"
+          check_entry "Payload/$HOST_NAME.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension"
 
           # The Extra Tools code compiles into the LiveContainerSwiftUI framework
           # target, so look in both binaries. Swift stores strings shorter than
@@ -100,6 +108,22 @@ jobs:
 
           if ! printf '%s\n' "$listing" | grep -q "Frameworks/SideStore"; then
             echo "::error title=ipa-check::no SideStore framework; here is what Frameworks holds: $(printf '%s\n' "$listing" | grep 'Frameworks/' | head -n 8 | tr '\n' ' ')"
+            missing=1
+          fi
+
+          # The host must answer the SideStore URL scheme and name the app
+          # group, or the embedded store cannot start.
+          plist="$(unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Info.plist" | strings)"
+          if printf '%s' "$plist" | grep -q "sidestore-com.kdt.livecontainer"; then
+            echo "ok: SideStore URL scheme in Info.plist"
+          else
+            echo "::error title=ipa-check::no SideStore URL scheme in Info.plist"
+            missing=1
+          fi
+          if printf '%s' "$plist" | grep -q "group.com.SideStore.SideStore"; then
+            echo "ok: app group in Info.plist"
+          else
+            echo "::error title=ipa-check::no app group in Info.plist"
             missing=1
           fi
 

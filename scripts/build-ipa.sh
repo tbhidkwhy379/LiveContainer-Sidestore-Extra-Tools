@@ -26,6 +26,11 @@ cp "$ROOT/Configs/Loopback.conf" "$LC/Resources/Loopback.conf"
 cp "$ROOT/Configs/SideStore.conf" "$LC/Resources/SideStore.conf"
 test -f "$LC/Resources/Loopback.conf" || { echo "error: Loopback.conf not copied" >&2; exit 1; }
 
+# SideStore is built from the pinned source first, so a source error stops the
+# run before the slow host archive.
+echo "==> [1b/3] Build the built-in SideStore"
+bash "$ROOT/scripts/build-sidestore.sh"
+
 echo "==> [2/3] Add Extra Tools to the host target"
 gem install xcodeproj --no-document
 
@@ -83,6 +88,9 @@ fi
 APP="$ARCHIVE/Products/Applications/$APP_NAME.app"
 test -d "$APP" || { echo "error: $APP not in the archive" >&2; exit 1; }
 
+echo "==> [3b/3] Embed the built-in SideStore"
+bash "$ROOT/scripts/embed-sidestore.sh"
+
 echo "==> [3/3] Check the embedded frameworks and the bundle id"
 # The app group and the shared code live in these frameworks. A missing one
 # makes the host crash at launch, so stop before packaging.
@@ -96,6 +104,12 @@ if [ ! -f "$APP/Frameworks/SideStoreSupport.framework/SideStoreSupport" ]; then
   echo "::error title=package::SideStoreSupport.framework is not embedded in the host"
   exit 1
 fi
+if [ ! -f "$APP/Frameworks/SideStoreApp.framework/SideStore" ]; then
+  echo "::error title=package::the built-in SideStore is not embedded in the host"
+  exit 1
+fi
+test -f "$APP/Frameworks/SideStoreApp.framework/LCAppInfo.plist" \
+  || { echo "::error title=package::SideStoreApp LCAppInfo.plist is missing"; exit 1; }
 
 PLIST="$APP/Info.plist"
 test -f "$PLIST" || { echo "error: $PLIST not found" >&2; exit 1; }
