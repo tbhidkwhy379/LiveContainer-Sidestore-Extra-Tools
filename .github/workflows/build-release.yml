@@ -21,10 +21,7 @@ env:
 jobs:
   build:
     name: Build unsigned .ipa
-    # Pin the Intel image: the arm64 hosted runners have long queues and the
-    # job is cancelled when no arm64 runner is free. xcodebuild still makes an
-    # arm64 archive on an Intel host.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
 
     steps:
@@ -44,8 +41,6 @@ jobs:
           ruby --version
 
       - name: Fetch pinned sources
-        env:
-          GH_TOKEN: ${{ secrets.github_token }}
         run: |
           set +e
           bash scripts/fetch-sources.sh 2>&1 | tee fetch.log
@@ -193,10 +188,10 @@ jobs:
 
             Licenses: AGPL-3.0 for this project, LiveContainer, SideStore and
             Extra Tools. See `Licenses/THIRD_PARTY_NOTICES.md`.
-        env:
-          GITHUB_TOKEN: ${{ secrets.github_token }}
 
       - name: Check the release asset
         run: gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'
         env:
           GH_TOKEN: ${{ secrets.github_token }}
+          # This job has no checkout, so gh cannot infer the repository.
+          GH_REPO: ${{ github.repository }}

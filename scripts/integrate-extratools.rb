@@ -1,12 +1,14 @@
 #!/usr/bin/env ruby
 # Add Extra Tools to the LiveContainer host target.
 #
-# This script does four things and stops on the first problem:
+# This script does five things and stops on the first problem:
 #   1. Relaxes one outdated xcodeproj schema check (see below).
 #   2. Adds Sources/ExtraTools/**/*.swift to the LiveContainerSwiftUI target,
 #      which compiles LCTabView.swift and Shared.swift.
 #   3. Adds the Extra Tools tab to the host tab bar (two exact-match patches).
-#   4. Adds Loopback.conf and SideStore.conf to the host Resources.
+#   4. Keeps the app group lookup and the guest hook from crashing on an
+#      unsigned build (three exact-match patches).
+#   5. Adds Loopback.conf and SideStore.conf to the host Resources.
 #
 # The patches are exact matches against the pinned LiveContainer commit. If
 # upstream text changes, the build fails here instead of producing a broken app.
@@ -109,6 +111,10 @@ tab_insert = [
 
 def patch(path, marker, before, after, label)
   abort "error: #{path} not found" unless File.exist?(path)
+  # A marker that is also in the unpatched text would always report "already
+  # applied" and silently skip the patch.
+  abort "error: #{label}: the marker also matches the unpatched text" if before.include?(marker)
+
   text = File.read(path)
 
   if text.include?(marker)
@@ -189,30 +195,9 @@ patch(GUEST_FS_HOOK, 'NSString *lcGroupPath = NSUserDefaults.lcAppGroupPath',
 patch(GUEST_FS_HOOK, 'const char *lcHome = getenv',
       hook_home_before, hook_home_after, 'guest hook without LC_HOME_PATH')
 
-# Fallback for +[LCSharedUtils appGroupPath] when no App Group entitlement exists.
-app_group_path_before = <<'OBJ'
-    dispatch_once(&onceToken, ^{
-        appGroupPath = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
-    });
-OBJ
-
-app_group_path_after = <<'OBJ'
-    dispatch_once(&onceToken, ^{
-        NSURL *resolved = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[LCSharedUtils appGroupID]];
-        if (!resolved) {
-            // No App Group entitlement: use a folder in the app sandbox so
-            // LiveContainer, the embedded SideStore and Extra Tools still share
-            // one location. No crash, no manual group registration.
-            NSURL *docs = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask] firstObject];
-            resolved = [docs URLByAppendingPathComponent:@"SharedGroup" isDirectory:YES];
-            [NSFileManager.defaultManager createDirectoryAtURL:resolved withIntermediateDirectories:YES attributes:nil error:nil];
-        }
-        appGroupPath = resolved;
-    });
-OBJ
-
-patch(APP_GROUP_LOOKUP, 'appGroupPath = [NSFileManager.defaultManager',
-      app_group_path_before, app_group_path_after, 'app group path fallback')
+# Do not add a fallback folder to +[LCSharedUtils appGroupPath] on its own.
+# LCBootstrap.m asks NSFileManager for the group container directly, so the UI
+# and the guest launcher would disagree about where shared apps live.
 
 # ----------------------------------------------------------------- project edit
 
@@ -265,10 +250,7 @@ end
 # Upstream's "Resources" folder is a file system synchronized group, so the
 # files get their own plain group and resource entries instead of being added
 # under that synchronized group.
-configs_group = project.main_group.find_subpath('ExtraToolsConfigs', false)
-unless configs_group
-  configs_group = project.main_group.new_group('ExtraToolsConfigs', 'Resources')
-end
+configs_group = project.main_group.find_subpath('ExtraToolsConfigs', true)
 configs_group.set_source_tree('<group>')
 configs_group.set_path('Resources')
 

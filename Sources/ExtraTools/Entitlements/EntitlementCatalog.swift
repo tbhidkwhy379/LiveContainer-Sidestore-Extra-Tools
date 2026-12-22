@@ -89,13 +89,13 @@ enum EntitlementCatalog {
         ),
     ]
 
-    static var groups: [String] {
+    static let groups: [String] = {
         var seen: [String] = []
         for capability in all where !seen.contains(capability.group) {
             seen.append(capability.group)
         }
         return seen
-    }
+    }()
 
     static func capability(forKey key: String) -> EntitlementCapability? {
         all.first { $0.key == key }

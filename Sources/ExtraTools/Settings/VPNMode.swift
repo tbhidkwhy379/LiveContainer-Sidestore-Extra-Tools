@@ -49,10 +49,6 @@ enum VPNMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Both tunnels answer on the same loopback port, so one check works for
-    /// both modes.
-    var loopbackPort: UInt16 { 51820 }
-
     var setupSteps: [String] {
         switch self {
         case .wireGuard:
@@ -102,7 +98,6 @@ struct VPNModePicker: View {
 
 /// The steps for the selected tunnel, with the picker above them.
 struct VPNModeCard: View {
-    var showsTitle = true
     @AppStorage(VPNMode.storageKey) private var stored = VPNMode.wireGuard.rawValue
 
     private var mode: VPNMode { VPNMode(rawValue: stored) ?? .wireGuard }
@@ -110,13 +105,11 @@ struct VPNModeCard: View {
     var body: some View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 12) {
-                if showsTitle {
-                    HStack(spacing: 8) {
-                        Image(systemName: mode.symbol)
-                            .foregroundStyle(mode.tint)
-                        Text("Loopback tunnel")
-                            .font(ExtraToolsTheme.titleFont())
-                    }
+                HStack(spacing: 8) {
+                    Image(systemName: mode.symbol)
+                        .foregroundStyle(mode.tint)
+                    Text("Loopback tunnel")
+                        .font(ExtraToolsTheme.titleFont())
                 }
 
                 VPNModePicker()

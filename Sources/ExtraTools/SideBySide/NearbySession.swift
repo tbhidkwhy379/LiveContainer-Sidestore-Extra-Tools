@@ -66,6 +66,11 @@ final class NearbySession: ObservableObject {
     private var listener: NWListener?
     private var connection: NWConnection?
     private var probeConnection: NWConnection?
+    /// Bumped to abandon a running port scan.
+    private var scanGeneration = 0
+    /// The name Bonjour registered for this device, so it is not listed as a peer.
+    private var ownServiceName: String?
+    private var browseResults: Set<NWBrowser.Result> = []
 
     // MARK: - Discovery
 
@@ -88,8 +93,9 @@ final class NearbySession: ObservableObject {
         listener = nil
         connection?.cancel()
         connection = nil
-        probeConnection?.cancel()
-        probeConnection = nil
+        cancelScan()
+        ownServiceName = nil
+        browseResults = []
         if state.isSearching { state = .idle }
     }
 
@@ -97,12 +103,10 @@ final class NearbySession: ObservableObject {
 
     func connect(to peer: NearbyPeer) {
         guard peer.port != 0 else {
-            isScanning = true
             reachability = .checking("Looking for an open transfer port on \(peer.host)…")
             connectionText = "Checking ports on \(peer.name)…"
             findOpenPort(host: peer.host, ports: Self.candidatePorts) { [weak self] found in
                 guard let self else { return }
-                self.isScanning = false
                 guard let found else {
                     self.reachability = .unreachable(
                         "\(peer.name) was found, but no transfer port answered. Type the IP and port by hand."
@@ -115,6 +119,7 @@ final class NearbySession: ObservableObject {
             return
         }
 
+        cancelScan()
         connection?.cancel()
         connectedPeer = nil
         reachability = .checking("Checking \(peer.host):\(peer.port)…")
@@ -126,9 +131,10 @@ final class NearbySession: ObservableObject {
         )
         let connection = NWConnection(to: endpoint, using: .tcp)
         self.connection = connection
-        connection.stateUpdateHandler = { [weak self] connectionState in
-            Task { @MainActor in
-                guard let self else { return }
+        connection.stateUpdateHandler = { [weak self, weak connection] connectionState in
+            Task { @MainActor [weak self, weak connection] in
+                // Ignore callbacks from a connection that was replaced.
+                guard let self, let connection, self.connection === connection else { return }
                 switch connectionState {
                 case .ready:
                     self.connectedPeer = peer
@@ -167,11 +173,9 @@ final class NearbySession: ObservableObject {
             return
         }
 
-        isScanning = true
         reachability = .checking("Looking for an open transfer port on \(host)…")
         findOpenPort(host: host, ports: Self.candidatePorts) { [weak self] found in
             guard let self else { return }
-            self.isScanning = false
             guard let found else {
                 self.reachability = .unreachable(
                     "No open port on \(host). Type the port by hand if the receiver uses a different one."
@@ -183,6 +187,7 @@ final class NearbySession: ObservableObject {
     }
 
     func disconnect() {
+        cancelScan()
         connection?.cancel()
         connection = nil
         connectedPeer = nil
@@ -195,10 +200,16 @@ final class NearbySession: ObservableObject {
     /// One TCP connect per candidate port, in order, each with a short timeout.
     /// The first port that answers wins. No retry loop.
     private func findOpenPort(host: String, ports: [UInt16], completion: @escaping (UInt16?) -> Void) {
+        cancelScan()
+        isScanning = true
+        let generation = scanGeneration
         var remaining = ports
 
         func tryNext() {
+            // A newer scan, a connect or stop() abandons this one.
+            guard generation == scanGeneration else { return }
             guard let port = remaining.first else {
+                isScanning = false
                 completion(nil)
                 return
             }
@@ -216,8 +227,14 @@ final class NearbySession: ObservableObject {
                 guard !finished else { return }
                 finished = true
                 connection.cancel()
-                Task { @MainActor in
-                    if result == nil { tryNext() } else { completion(result) }
+                Task { @MainActor [weak self] in
+                    guard let self, generation == self.scanGeneration else { return }
+                    if result == nil {
+                        tryNext()
+                    } else {
+                        self.isScanning = false
+                        completion(result)
+                    }
                 }
             }
 
@@ -227,6 +244,10 @@ final class NearbySession: ObservableObject {
                     finish(port)
                 case .failed, .cancelled:
                     finish(nil)
+                case .waiting(let error):
+                    // A closed port reports "waiting". Move on without using
+                    // up the whole timeout.
+                    if case .posix(let code) = error, code == .ECONNREFUSED { finish(nil) }
                 default:
                     break
                 }
@@ -236,6 +257,13 @@ final class NearbySession: ObservableObject {
         }
 
         tryNext()
+    }
+
+    private func cancelScan() {
+        scanGeneration += 1
+        probeConnection?.cancel()
+        probeConnection = nil
+        isScanning = false
     }
 
     // MARK: - Browser
@@ -267,9 +295,10 @@ final class NearbySession: ObservableObject {
     }
 
     private func apply(results: Set<NWBrowser.Result>) {
+        browseResults = results
         var found: [NearbyPeer] = []
         for result in results {
-            guard case let .service(name, _, _, _) = result.endpoint else { continue }
+            guard case let .service(name, _, _, _) = result.endpoint, name != ownServiceName else { continue }
             let host = Self.localHostName(from: name)
             // The port is found when the user connects, not assumed here.
             found.append(NearbyPeer(id: name, name: name, host: host, port: 0))
@@ -306,6 +335,16 @@ final class NearbySession: ObservableObject {
             listener.newConnectionHandler = { connection in
                 // This host advertises itself. It does not accept installs.
                 connection.cancel()
+            }
+            listener.serviceRegistrationUpdateHandler = { [weak self, weak listener] change in
+                guard case .add(let endpoint) = change,
+                      case let .service(name, _, _, _) = endpoint
+                else { return }
+                Task { @MainActor [weak self, weak listener] in
+                    guard let self, let listener, self.listener === listener else { return }
+                    self.ownServiceName = name
+                    if !self.browseResults.isEmpty { self.apply(results: self.browseResults) }
+                }
             }
             self.listener = listener
             listener.start(queue: queue)

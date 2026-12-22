@@ -96,6 +96,7 @@ struct LocationView: View {
     @State private var exported: ExtraToolsExportedProfile?
     @State private var message: String?
     @State private var savedText: String?
+    @State private var didLoadSaved = false
 
     private var location: SimulatedLocation? {
         guard let lat = Double(latitude.replacingOccurrences(of: ",", with: ".")),
@@ -125,7 +126,12 @@ struct LocationView: View {
         .background(ExtraToolsTheme.page.ignoresSafeArea())
         .navigationTitle("Location")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { loadSaved() }
+        .onAppear {
+            // onAppear also fires on tab switches; do not overwrite edits.
+            guard !didLoadSaved else { return }
+            didLoadSaved = true
+            loadSaved()
+        }
         .onChange(of: latitude) { _, _ in syncPinFromFields() }
         .onChange(of: longitude) { _, _ in syncPinFromFields() }
         .sheet(item: $exported) { item in

@@ -25,6 +25,8 @@ struct SideBySideView: View {
     @State private var manualIP = ""
     @State private var manualPort = ""
     @State private var showsTutorial = true
+    /// Observed here so the tunnel hint updates when the picker changes.
+    @AppStorage(VPNMode.storageKey) private var vpnMode = VPNMode.wireGuard.rawValue
 
     private var connectedPeer: NearbyPeer? { nearby.connectedPeer }
 
@@ -64,8 +66,13 @@ struct SideBySideView: View {
             case .success(let urls):
                 guard let url = urls.first else { return }
                 do {
-                    stagedIPA = try IPAInstaller.stage(url)
+                    let staged = try IPAInstaller.stage(url)
                     installer.cancel()
+                    // Each staged copy is a full .ipa; drop the one it replaces.
+                    if let previous = stagedIPA {
+                        try? FileManager.default.removeItem(at: previous)
+                    }
+                    stagedIPA = staged
                 } catch {
                     message = error.localizedDescription
                 }
@@ -214,7 +221,7 @@ struct SideBySideView: View {
 
                 HStack(spacing: 12) {
                     ExtraToolsPrimaryButton(title: "Check tunnel", systemImage: "waveform.path.ecg", tint: .orange) {
-                        probe.check(port: VPNMode.current.loopbackPort)
+                        probe.check()
                     }
                     NavigationLink(value: ExtraTool.pairing) {
                         Label("Open Pairing", systemImage: "link.badge.plus")
@@ -245,7 +252,7 @@ struct SideBySideView: View {
 
                 VPNModePicker()
 
-                Text(VPNMode.current.pairingHint)
+                Text((VPNMode(rawValue: vpnMode) ?? .wireGuard).pairingHint)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -453,7 +460,7 @@ struct SideBySideView: View {
         switch probe.state {
         case .idle: return "Not checked"
         case .checking: return "Checking…"
-        case .reachable: return "Up (port \(VPNMode.current.loopbackPort))"
+        case .reachable: return "Up"
         case .unreachable: return "Down"
         }
     }

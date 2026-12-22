@@ -13,6 +13,9 @@ set -euo pipefail
 trap 'echo "::error title=embed-sidestore::command failed at line $LINENO (exit $?)"' ERR
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# DYLIBIFY_REF comes from the pins. build-ipa.sh does not export it to us.
+# shellcheck source=../Configs/pins.env
+. "$ROOT/Configs/pins.env"
 BUILD="$ROOT/build"
 LC="$ROOT/Sources/LiveContainer/Upstream"
 APP="$BUILD/Host.xcarchive/Products/Applications/LiveContainer.app"
@@ -39,7 +42,6 @@ mv "$SSAPP" "$FW"
 # The host loads the store from its own process, so the store's main binary
 # must be a dylib. dylibify is the tool LiveContainer uses for this.
 echo "==> Convert the SideStore binary to a dylib"
-DYLIBIFY_REF="${DYLIBIFY_REF:-1.0}"
 DYLIBIFY_SRC="$BUILD/dylibify-src"
 rm -rf "$DYLIBIFY_SRC"
 mkdir -p "$DYLIBIFY_SRC"
@@ -50,7 +52,6 @@ tar -xzf "$BUILD/dylibify.tar.gz" -C "$DYLIBIFY_SRC" --strip-components=1
 # the host architecture (Intel on macos-15-intel).
 clang "$DYLIBIFY_SRC/main.m" -framework Foundation -fobjc-arc \
   -o "$BUILD/dylibify"
-chmod +x "$BUILD/dylibify"
 
 test -f "$FW/SideStore" || { echo "::error title=embed-sidestore::SideStore binary is missing in the framework"; exit 1; }
 "$BUILD/dylibify" "$FW/SideStore" "$FW/SideStore.dylib"
@@ -90,9 +91,9 @@ for item in Intents.intentdefinition ViewApp.intentdefinition Metadata.appintent
 done
 
 if [ -f "$APP/Metadata.appintents/extract.actionsdata" ]; then
-  sed -i '' 's/9SideStore20RefreshAllAppsIntentV/16SideStoreSupport20RefreshAllAppsIntentV/g' \
-    "$APP/Metadata.appintents/extract.actionsdata"
-  sed -i '' 's/9SideStore26RefreshAllAppsWidgetIntentV/16SideStoreSupport26RefreshAllAppsWidgetIntentV/g' \
+  sed -i '' \
+    -e 's/9SideStore20RefreshAllAppsIntentV/16SideStoreSupport20RefreshAllAppsIntentV/g' \
+    -e 's/9SideStore26RefreshAllAppsWidgetIntentV/16SideStoreSupport26RefreshAllAppsWidgetIntentV/g' \
     "$APP/Metadata.appintents/extract.actionsdata"
 fi
 

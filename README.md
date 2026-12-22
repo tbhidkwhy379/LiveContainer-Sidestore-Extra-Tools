@@ -13,8 +13,9 @@ SideStore** build with **Extra Tools**, a module of this repository.
   There is **no** second `.ipa`.
 - **One setup:** one pairing file, one container, one WireGuard profile
   (`Configs/Loopback.conf`) for SideStore and Extra Tools.
-- **CI:** GitHub Actions builds `UnifiedSideloadHost.ipa` on every push and
-  publishes a GitHub Release on every `v*` tag.
+- **CI:** GitHub Actions builds `UnifiedSideloadHost.ipa` on pushes to `main`,
+  pull requests and manual runs, and publishes a GitHub Release on every `v*`
+  tag.
 
 The output is always `UnifiedSideloadHost.ipa`.
 
@@ -60,9 +61,9 @@ app.
 
 `ALTAppGroups` is set to the neutral default `group.com.unifiedsideload.host`. Signers
 that auto-register groups (SideStore, AltStore) create it with zero user steps.
-When no group is available, LiveContainer, the embedded SideStore and Extra Tools
-fall back to a `SharedGroup` folder inside the app sandbox, so the host still
-launches and the tools stay in sync.
+When no group is available, the build patches keep the host and guest apps from
+crashing. There is no substitute shared folder: LiveContainer then keeps its
+apps in its own Documents folder.
 
 ### Loopback tunnel choice
 
@@ -74,9 +75,9 @@ Extra Tools › Settings, and the Pairing screen, offer two tunnels:
    tunnel check to the LocalDevVPN app you installed. LocalDevVPN code is not
    embedded in this `.ipa`.
 
-The choice is saved, and Side by Side, Pairing and Location show matching steps.
-Both tunnels answer on the same loopback port, so one **Check tunnel** works for
-both.
+The choice is saved, and Side by Side and Pairing show matching steps.
+**Check tunnel** opens a TCP connection through the tunnel to lockdownd at
+`10.7.0.1:62078`, so the same check works for both.
 
 ---
 
@@ -92,8 +93,9 @@ the receiver at `http://<device>.local:<port>/install` as an
 **Pairing.** Extra Tools works on the file, not on the device. It reads
 `PairingFile_RemoteRP.plist` and `PairingFile_Lockdown.plist` from SideStore's
 Documents folder, checks the key set before it copies anything, writes the file
-back, and posts the `com.SideStore.PairingFileChanged` Darwin notification. It
-opens no network connection and sends no pairing request.
+back, and posts the `com.SideStore.PairingFileChanged` Darwin notification (the
+pinned SideStore does not observe it yet). It opens no network connection and
+sends no pairing request.
 
 **Entitlements.** The toggles map to real entitlement keys. The export is a
 standard XML `.entitlements` file. Extra Tools writes the file; it does not sign
@@ -223,7 +225,7 @@ bash scripts/build-ipa.sh
 
 CI (`.github/workflows/build-release.yml`, `macos-15-intel`):
 
-- Runs on every push, pull request, or manual start. The build job pins the
+- Runs on pushes to `main`, `v*` tags, pull requests, or a manual start. The build job pins the
   Intel macOS image, because the arm64 hosted runners queue for a long time
   and the job is cancelled when no arm64 runner is free.
 - Fetches the pinned sources, wires Extra Tools into the host target, archives
@@ -281,8 +283,8 @@ loops, fail fast.
   `.entitlements` file per selected app under
   `Documents/ExtraTools/Entitlements/<bundle-id>.entitlements`. The file only
   takes effect when the app is signed again with a profile that allows the key.
-- **SideStore reload** uses a Darwin notification named
-  `com.SideStore.PairingFileChanged`. If SideStore does not listen to it in your
-  build, quit and reopen the host, and SideStore reads the new file at next use.
+- **SideStore reload:** Extra Tools posts `com.SideStore.PairingFileChanged`,
+  but the pinned SideStore source has no observer for it. Quit and reopen the
+  host so SideStore reads the new file.
 - **Live Activity extension** from LiveContainer is unchanged and not part of
   this work.

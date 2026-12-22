@@ -33,13 +33,17 @@ enum HostedAppsCatalog {
     /// and under the shared app group folder. The same bundle ID is listed once.
     static func load() -> [HostedApp] {
         let fileManager = FileManager.default
-        let roots: [URL] = [LCPath.bundlePath, LCPath.lcGroupBundlePath]
+        // Without an app group both paths are the same folder: scan it once.
+        var roots: [URL] = [LCPath.bundlePath]
+        if LCPath.lcGroupBundlePath.path != LCPath.bundlePath.path {
+            roots.append(LCPath.lcGroupBundlePath)
+        }
 
         var found: [String: HostedApp] = [:]
         for root in roots {
             guard let entries = try? fileManager.contentsOfDirectory(
                 at: root,
-                includingPropertiesForKeys: [.isDirectoryKey],
+                includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             ) else {
                 continue

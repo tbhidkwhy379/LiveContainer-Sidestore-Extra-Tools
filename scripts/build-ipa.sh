@@ -18,20 +18,31 @@ ARCHIVE="$BUILD/Host.xcarchive"
 APP_NAME="LiveContainer"
 IPA="$ROOT/UnifiedSideloadHost.ipa"
 
-rm -rf "$BUILD"
+# Turn each line on stdin into a run annotation. "%" and CR must be escaped.
+annotate() {
+  local title="$1" line
+  while IFS= read -r line; do
+    line="${line//%/%25}"
+    line="${line//$'\r'/%0D}"
+    echo "::error title=$title::$line"
+  done
+}
+
+# zip updates an existing archive in place, so remove the old .ipa first or a
+# local rebuild keeps files that are no longer in Payload/.
+rm -rf "$BUILD" "$IPA"
 mkdir -p "$BUILD" "$LC/Resources"
 
-echo "==> [1/3] Bundle Loopback.conf and SideStore.conf"
+echo "==> [1/6] Bundle Loopback.conf and SideStore.conf"
 cp "$ROOT/Configs/Loopback.conf" "$LC/Resources/Loopback.conf"
 cp "$ROOT/Configs/SideStore.conf" "$LC/Resources/SideStore.conf"
-test -f "$LC/Resources/Loopback.conf" || { echo "error: Loopback.conf not copied" >&2; exit 1; }
 
 # SideStore is built from the pinned source first, so a source error stops the
 # run before the slow host archive.
-echo "==> [1b/3] Build the built-in SideStore"
+echo "==> [2/6] Build the built-in SideStore"
 bash "$ROOT/scripts/build-sidestore.sh"
 
-echo "==> [2/3] Add Extra Tools to the host target"
+echo "==> [3/6] Add Extra Tools to the host target"
 gem install xcodeproj --no-document
 
 # Keep the output of the project edit. On failure, the last lines go into the
@@ -44,16 +55,11 @@ if ruby "$ROOT/scripts/integrate-extratools.rb" 2>&1 | tee "$INTEGRATE_LOG"; the
 else
   INTEGRATE_STATUS=$?
   echo "error: the project edit failed with exit code $INTEGRATE_STATUS" >&2
-  tail -n 8 "$INTEGRATE_LOG" | while IFS= read -r line; do
-    line="${line//\%/%25}"
-    line="${line//$'\r'/%0D}"
-    line="${line//$'\n'/%0A}"
-    echo "::error title=integrate-extratools::$line"
-  done
+  tail -n 8 "$INTEGRATE_LOG" | annotate integrate-extratools
   exit "$INTEGRATE_STATUS"
 fi
 
-echo "==> [3/3] Archive unsigned"
+echo "==> [4/6] Archive unsigned"
 LOG="$BUILD/xcodebuild.log"
 if xcodebuild archive \
   -project "$LC/LiveContainer.xcodeproj" \
@@ -77,22 +83,17 @@ else
   # Put the first real compiler errors in the run annotations, so the log is
   # readable without a GitHub sign-in.
   grep -m 10 -E "error:|The following build commands failed" "$LOG" \
-    | while IFS= read -r line; do
-        line="${line//\%/%25}"
-        line="${line//$'\r'/%0D}"
-        line="${line//$'\n'/%0A}"
-        echo "::error title=xcodebuild::$line"
-      done
+    | annotate xcodebuild || true
   exit "$STATUS"
 fi
 
 APP="$ARCHIVE/Products/Applications/$APP_NAME.app"
 test -d "$APP" || { echo "error: $APP not in the archive" >&2; exit 1; }
 
-echo "==> [3b/3] Embed the built-in SideStore"
+echo "==> [5/6] Embed the built-in SideStore"
 bash "$ROOT/scripts/embed-sidestore.sh"
 
-echo "==> [3/3] Check the embedded frameworks and the bundle id"
+echo "==> [6/6] Check the embedded frameworks and the bundle id"
 # The app group and the shared code live in these frameworks. A missing one
 # makes the host crash at launch, so stop before packaging.
 for fw in LiveContainerShared LiveContainerSwiftUI; do
@@ -137,7 +138,7 @@ case "$BUNDLE_ID" in
     ;;
 esac
 
-echo "==> [3/3] Add local network keys to the app"
+echo "    Add local network keys to the app"
 LAN_NOTE="Finds another iPhone nearby so you can send an .ipa to it."
 /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LAN_NOTE" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription $LAN_NOTE" "$PLIST"
@@ -152,7 +153,7 @@ LAN_NOTE="Finds another iPhone nearby so you can send an .ipa to it."
 /usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.unifiedsideload.host" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.unifiedsideload.host" "$PLIST"
 
-echo "    app group note: the installer must sign the app with group.com.SideStore.SideStore"
+echo "    app group: ALTAppGroups names group.com.unifiedsideload.host"
 
 rm -rf "$BUILD/Payload"
 mkdir -p "$BUILD/Payload"

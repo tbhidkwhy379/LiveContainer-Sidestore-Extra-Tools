@@ -15,10 +15,6 @@
 import Foundation
 import CoreFoundation
 
-extension Notification.Name {
-    static let extraToolsPairingDidChange = Notification.Name("ExtraToolsPairingDidChange")
-}
-
 final class PairingStore {
     static let shared = PairingStore()
 
@@ -124,8 +120,7 @@ final class PairingStore {
     // MARK: - Write
 
     /// Validates a file, then writes it to SideStore and to the mirror.
-    @discardableResult
-    func install(_ data: Data, kind: PairingFileKind) throws -> PairingFileInfo {
+    func install(_ data: Data, kind: PairingFileKind) throws {
         guard PairingFileParser.inspect(data) != nil else {
             throw PairingFileError.notAPairingFile
         }
@@ -145,13 +140,6 @@ final class PairingStore {
         }
 
         notifySideStore()
-        return fileInfo(for: kind) ?? PairingFileInfo(
-            kind: kind,
-            url: mirrorDirectory.appendingPathComponent(kind.fileName),
-            modified: Date(),
-            bytes: data.count,
-            deviceUDID: PairingFileParser.inspect(data)?.deviceUDID
-        )
     }
 
     /// Copies the mirror back over SideStore. This is the "Re-pair" action.
@@ -175,28 +163,24 @@ final class PairingStore {
         return written
     }
 
-    func remove(kind: PairingFileKind) throws {
-        for directory in [sideStoreDocuments, mirrorDirectory].compactMap({ $0 }) {
-            let url = directory.appendingPathComponent(kind.fileName)
-            if fileManager.fileExists(atPath: url.path) {
-                try fileManager.removeItem(at: url)
+    func removeAll() throws {
+        let directories = [sideStoreDocuments, mirrorDirectory].compactMap { $0 }
+        for kind in PairingFileKind.allCases {
+            for directory in directories {
+                let url = directory.appendingPathComponent(kind.fileName)
+                if fileManager.fileExists(atPath: url.path) {
+                    try fileManager.removeItem(at: url)
+                }
             }
         }
         notifySideStore()
     }
 
-    func removeAll() throws {
-        for kind in PairingFileKind.allCases {
-            try remove(kind: kind)
-        }
-    }
-
     // MARK: - SideStore reload
 
-    /// Tells SideStore, in its own process, that the pairing file changed.
-    /// Both the Darwin notification and the in-process notification go out, so
-    /// a listener in either place sees the change. SideStore also reads the file
-    /// again the next time it needs the tunnel.
+    /// Posts a Darwin notification that the pairing file changed. The pinned
+    /// SideStore source has no observer for it, so SideStore picks the file up
+    /// when it next reads it (for example after a relaunch).
     func notifySideStore() {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
@@ -205,7 +189,6 @@ final class PairingStore {
             nil,
             true
         )
-        NotificationCenter.default.post(name: .extraToolsPairingDidChange, object: nil)
     }
 
     // MARK: - Helpers

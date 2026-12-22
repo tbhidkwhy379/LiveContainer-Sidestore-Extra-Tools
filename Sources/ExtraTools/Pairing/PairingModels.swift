@@ -91,13 +91,19 @@ enum PairingFileParser {
 
         let keys = Set(dictionary.keys)
 
-        guard keys.isSuperset(of: ["DeviceCertificate", "HostCertificate"]) else { return nil }
-
-        // A remote pairing record has a host key but no root key pair; a
-        // lockdown record has the full lockdownd key set.
-        let kind: PairingFileKind = keys.contains("RootPrivateKey") || keys.contains("RootCertificate")
-            ? .lockdown
-            : .remoteRP
+        // Certificate records: with a root key or certificate it is lockdown.
+        // A remote pairing (RPPairing) record has no certificates at all; these
+        // three keys are what SideStore's minimuxer requires for it.
+        let kind: PairingFileKind
+        if keys.isSuperset(of: ["DeviceCertificate", "HostCertificate"]) {
+            kind = keys.contains("RootPrivateKey") || keys.contains("RootCertificate")
+                ? .lockdown
+                : .remoteRP
+        } else if keys.isSuperset(of: ["private_key", "public_key", "identifier"]) {
+            kind = .remoteRP
+        } else {
+            return nil
+        }
 
         let udidKeys = ["DeviceIdentifier", "DeviceUDID", "UDID", "UniqueDeviceID"]
         let udid = udidKeys.compactMap { dictionary[$0] as? String }.first

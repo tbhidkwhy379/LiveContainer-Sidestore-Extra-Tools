@@ -375,10 +375,11 @@ struct EntitlementsView: View {
 
             let keys = Set(inspected.rows.map(\.key))
             let known = Set(EntitlementCatalog.all.map(\.key))
-            selected = keys.intersection(known)
+            // A profile often carries `get-task-allow = false`; keep it off.
+            selected = Set(inspected.rows.filter(\.isEnabled).map(\.key)).intersection(known)
             unknownKeys = keys.subtracting(known).sorted()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -391,7 +392,7 @@ struct EntitlementsView: View {
                 exported = ExtraToolsExportedProfile(url: first)
             }
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 

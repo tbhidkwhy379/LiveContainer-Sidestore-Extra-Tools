@@ -30,10 +30,8 @@ enum ExtraToolsTheme {
 
     static let success = Color.green
     static let warning = Color.orange
-    static let danger = Color.red
 
     static func titleFont() -> Font { .title3.weight(.semibold) }
-    static func captionFont() -> Font { .footnote }
 }
 
 /// A rounded card with a soft stroke. Used by every Extra Tools page so the

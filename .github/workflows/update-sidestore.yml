@@ -11,23 +11,27 @@ permissions:
 jobs:
   check:
     name: Check for a newer stable SideStore release
-    runs-on: macos-15-intel
-    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
           token: ${{ secrets.github_token }}
 
       - name: Resolve the latest stable SideStore release
         id: latest
+        env:
+          GH_TOKEN: ${{ secrets.github_token }}
         run: |
           set -euo pipefail
-          tag=$(curl -fsSL https://api.github.com/repos/SideStore/SideStore/releases/latest \
+          # Authenticated, so shared runner IPs do not hit the anonymous rate limit.
+          tag=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/SideStore/SideStore/releases/latest \
             | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['tag_name'])")
-          echo "latest=$tag" >> $GITHUB_OUTPUT
+          echo "latest=$tag" >> "$GITHUB_OUTPUT"
           echo "Latest stable SideStore tag: $tag"
 
       - name: Read the tracked SideStore stable tag
@@ -38,14 +42,17 @@ jobs:
           if grep -q '^SIDESTORE_STABLE_TAG=' Configs/pins.env; then
             tag=$(grep '^SIDESTORE_STABLE_TAG=' Configs/pins.env | cut -d= -f2- | tr -d '"')
           fi
-          echo "tracked=$tag" >> $GITHUB_OUTPUT
+          echo "tracked=$tag" >> "$GITHUB_OUTPUT"
           echo "Tracked SideStore stable tag: ${tag:-<none>}"
 
       - name: Update the tracked SideStore stable tag
         if: steps.latest.outputs.latest != steps.tracked.outputs.tracked
+        env:
+          # Passed as data: a tag name comes from another repository and must
+          # never be expanded into the script text.
+          new_tag: ${{ steps.latest.outputs.latest }}
         run: |
           set -euo pipefail
-          new_tag="${{ steps.latest.outputs.latest }}"
           echo "New stable SideStore release: $new_tag"
           python3 - "$new_tag" <<'PY'
           import re, sys

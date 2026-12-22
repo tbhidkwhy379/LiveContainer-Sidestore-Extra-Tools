@@ -50,14 +50,11 @@ final class IPAInstaller: NSObject, ObservableObject {
 
         let destination = FileManager.default.temporaryDirectory
             .appendingPathComponent("Incoming-\(UUID().uuidString).ipa")
-        if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
-        }
         try FileManager.default.copyItem(at: url, to: destination)
         return destination
     }
 
-    func install(stagedFile: URL, to peer: NearbyPeer, port: UInt16 = 0) {
+    func install(stagedFile: URL, to peer: NearbyPeer) {
         cancel()
         fileName = stagedFile.lastPathComponent
         progress = 0
@@ -69,8 +66,7 @@ final class IPAInstaller: NSObject, ObservableObject {
             totalBytes = 0
         }
 
-        let chosenPort = port != 0 ? port : peer.port
-        guard let url = URL(string: "http://\(peer.host):\(chosenPort)/install") else {
+        guard let url = URL(string: "http://\(peer.host):\(peer.port)/install") else {
             state = .failed("The address of \(peer.name) is not valid.")
             return
         }
@@ -99,7 +95,7 @@ final class IPAInstaller: NSObject, ObservableObject {
     }
 }
 
-extension IPAInstaller: URLSessionTaskDelegate, URLSessionDataDelegate {
+extension IPAInstaller: URLSessionTaskDelegate {
     nonisolated func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -108,7 +104,8 @@ extension IPAInstaller: URLSessionTaskDelegate, URLSessionDataDelegate {
         totalBytesExpectedToSend: Int64
     ) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            // Ignore late callbacks from a cancelled or replaced transfer.
+            guard let self, self.task === task else { return }
             self.sentBytes = totalBytesSent
             if totalBytesExpectedToSend > 0 {
                 self.totalBytes = totalBytesExpectedToSend
@@ -126,7 +123,9 @@ extension IPAInstaller: URLSessionTaskDelegate, URLSessionDataDelegate {
         let message = error?.localizedDescription
 
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            // A cancelled task still completes. It must not overwrite the idle
+            // state or tear down the transfer that replaced it.
+            guard let self, self.task === task else { return }
             self.session?.finishTasksAndInvalidate()
             self.session = nil
             self.task = nil

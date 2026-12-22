@@ -15,21 +15,16 @@ final class PairingController: ObservableObject {
     @Published private(set) var sideStorePath: String = ""
     @Published var errorMessage: String?
     @Published var lastAction: String?
+    /// Cached by `refresh()`, so view updates do not hit the file system.
+    @Published private(set) var isReadyForSideStore = false
 
     private let store = PairingStore.shared
-
-    var isReadyForSideStore: Bool {
-        !files.isEmpty && store.sideStoreDocuments.map { FileManager.default.fileExists(atPath: $0.path) } == true
-    }
-
-    var preferredKind: PairingFileKind {
-        if files.contains(where: { $0.kind == .remoteRP }) { return .remoteRP }
-        return .lockdown
-    }
 
     func refresh() {
         files = store.installedFiles()
         sideStorePath = store.sideStoreTargetDescription
+        isReadyForSideStore = !files.isEmpty
+            && store.sideStoreDocuments.map { FileManager.default.fileExists(atPath: $0.path) } == true
     }
 
     /// Imports a pairing file from the document picker or a share.
@@ -44,12 +39,12 @@ final class PairingController: ObservableObject {
             guard let inspection = PairingFileParser.inspect(data) else {
                 throw PairingFileError.notAPairingFile
             }
-            _ = try store.install(data, kind: inspection.kind)
+            try store.install(data, kind: inspection.kind)
             lastAction = "Imported \(inspection.kind.displayName) pairing file."
             errorMessage = nil
             refresh()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -61,7 +56,7 @@ final class PairingController: ObservableObject {
             errorMessage = nil
             refresh()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -72,7 +67,7 @@ final class PairingController: ObservableObject {
             errorMessage = nil
             refresh()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 }

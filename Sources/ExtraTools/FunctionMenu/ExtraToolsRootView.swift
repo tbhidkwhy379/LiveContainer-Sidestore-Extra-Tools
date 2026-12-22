@@ -59,7 +59,6 @@ struct ExtraToolsRootView: View {
             }
             .task {
                 pairing.refresh()
-                SecureAccountStore.shared.probe()
             }
         }
     }

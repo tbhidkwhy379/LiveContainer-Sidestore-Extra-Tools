@@ -33,10 +33,14 @@ official `LiveContainer+SideStore` build.
   `LCTabIdentifier.extraTools`.
 - `LiveContainerSwiftUI/Views/LCTabView.swift`: one tab entry that shows
   `ExtraToolsRootView`.
+- `LiveContainer/LCSharedUtils.m`: the app group lookup works without a team
+  identifier and also tries `group.com.unifiedsideload.host`.
+- `LiveContainer/Tweaks/NSFileManager+GuestHooks.m`: two guards against a nil
+  app group path or `LC_HOME_PATH`.
 - `Configs/Loopback.conf` and `Configs/SideStore.conf` are added to `Resources/`.
 
-Both patches are exact-match edits against the pinned commit. If the upstream
-text differs, the build stops before it can produce a broken app.
+The source patches are exact-match edits against the pinned commit. If the
+upstream text differs, the build stops before it can produce a broken app.
 
 ---
 
