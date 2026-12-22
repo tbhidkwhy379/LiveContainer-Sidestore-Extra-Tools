@@ -248,7 +248,7 @@ struct SideBySideView: View {
                     } else {
                         Text("Below iOS 27 an IP address is required for lockdown pairing.")
                             .font(.caption)
-                            .foregroundStyle(.warning)
+                            .foregroundStyle(ExtraToolsTheme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
