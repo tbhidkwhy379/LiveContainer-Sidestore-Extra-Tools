@@ -39,8 +39,17 @@ mv "$SSAPP" "$FW"
 # The host loads the store from its own process, so the store's main binary
 # must be a dylib. dylibify is the tool LiveContainer uses for this.
 echo "==> Convert the SideStore binary to a dylib"
-curl -fsSL -o "$BUILD/dylibify" \
-  "https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify"
+DYLIBIFY_REF="${DYLIBIFY_REF:-1.0}"
+DYLIBIFY_SRC="$BUILD/dylibify-src"
+rm -rf "$DYLIBIFY_SRC"
+mkdir -p "$DYLIBIFY_SRC"
+curl -fsSL -o "$BUILD/dylibify.tar.gz" \
+  "https://codeload.github.com/LiveContainer/dylibify/tar.gz/refs/tags/$DYLIBIFY_REF"
+tar -xzf "$BUILD/dylibify.tar.gz" -C "$DYLIBIFY_SRC" --strip-components=1
+# The release binary is arm64 only; compile it on the runner so it matches
+# the host architecture (Intel on macos-15-intel).
+clang "$DYLIBIFY_SRC/main.m" -framework Foundation -fobjc-arc \
+  -o "$BUILD/dylibify"
 chmod +x "$BUILD/dylibify"
 
 test -f "$FW/SideStore" || { echo "::error title=embed-sidestore::SideStore binary is missing in the framework"; exit 1; }
