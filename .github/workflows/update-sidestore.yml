@@ -5,13 +5,14 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   check:
+    name: Check for a newer stable SideStore release
     runs-on: macos-15-intel
     timeout-minutes: 45
-    env:
-      HOST_NAME: LiveContainer
-      IPA_NAME: UnifiedSideloadHost.ipa
 
     steps:
       - name: Checkout
@@ -20,7 +21,7 @@ jobs:
           fetch-depth: 1
           token: ${{ secrets.github_token }}
 
-      - name: Resolve latest stable SideStore release
+      - name: Resolve the latest stable SideStore release
         id: latest
         run: |
           set -euo pipefail
@@ -29,66 +30,36 @@ jobs:
           echo "latest=$tag" >> $GITHUB_OUTPUT
           echo "Latest stable SideStore tag: $tag"
 
-      - name: Read pinned SideStore ref
-        id: pinned
+      - name: Read the tracked SideStore stable tag
+        id: tracked
         run: |
           set -euo pipefail
-          ref=$(grep '^SIDESTORE_REF=' Configs/pins.env | cut -d= -f2- | tr -d '"')
-          sha=$(grep '^SIDESTORE_SHA=' Configs/pins.env | cut -d= -f2- | tr -d '"')
-          echo "pinned_ref=$ref" >> $GITHUB_OUTPUT
-          echo "pinned_sha=$sha" >> $GITHUB_OUTPUT
-          echo "Pinned SideStore ref: $ref ($sha)"
-
-      - name: Resolve latest stable tag commit
-        id: tagsha
-        run: |
-          set -euo pipefail
-          tag="${{ steps.latest.outputs.latest }}"
-          sha=$(curl -fsSL "https://api.github.com/repos/SideStore/SideStore/git/ref/tags/$tag"             | python3 -c "import json,sys; d=json.load(sys.stdin); o=d['object']; print(o['sha'])")
-          # annotated tag -> dereference
-          type=$(curl -fsSL "https://api.github.com/repos/SideStore/SideStore/git/ref/tags/$tag"             | python3 -c "import json,sys; print(json.load(sys.stdin)['object']['type'])")
-          if [ "$type" = "tag" ]; then
-            sha=$(curl -fsSL "https://api.github.com/repos/SideStore/SideStore/git/tags/$sha"               | python3 -c "import json,sys; print(json.load(sys.stdin)['object']['sha'])")
+          tag=""
+          if grep -q '^SIDESTORE_STABLE_TAG=' Configs/pins.env; then
+            tag=$(grep '^SIDESTORE_STABLE_TAG=' Configs/pins.env | cut -d= -f2- | tr -d '"')
           fi
-          echo "sha=$sha" >> $GITHUB_OUTPUT
-          echo "Latest stable SideStore commit: $sha"
+          echo "tracked=$tag" >> $GITHUB_OUTPUT
+          echo "Tracked SideStore stable tag: ${tag:-<none>}"
 
-      - name: Update the SideStore pin
-        if: steps.tagsha.outputs.sha != steps.pinned.outputs.pinned_sha
+      - name: Update the tracked SideStore stable tag
+        if: steps.latest.outputs.latest != steps.tracked.outputs.tracked
         run: |
           set -euo pipefail
           new_tag="${{ steps.latest.outputs.latest }}"
-          new_sha="${{ steps.tagsha.outputs.sha }}"
-          echo "Updating SideStore pin to $new_tag ($new_sha)"
-          python3 - "$new_tag" "$new_sha" <<'PY'
+          echo "New stable SideStore release: $new_tag"
+          python3 - "$new_tag" <<'PY'
           import re, sys
-          tag, sha = sys.argv[1], sys.argv[2]
+          tag = sys.argv[1]
           path = "Configs/pins.env"
           text = open(path).read()
-          text = re.sub(r'^SIDESTORE_SHA=.*$', f'SIDESTORE_SHA="{sha}"', text, flags=re.M)
-          # keep a human-readable ref comment only via commit; REF stays on the branch used by build.
+          if re.search(r'^SIDESTORE_STABLE_TAG=', text, flags=re.M):
+            text = re.sub(r'^SIDESTORE_STABLE_TAG=.*$', f'SIDESTORE_STABLE_TAG="{tag}"', text, flags=re.M)
+          else:
+            text = text.rstrip() + '\n\n# SideStore stable release tracked by update-sidestore.yml.\nSIDESTORE_STABLE_TAG="' + tag + '"\n'
           open(path, "w").write(text)
           PY
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Configs/pins.env
-          git commit -m "Bump SideStore to $new_tag (stable)" || true
-
-      - name: Trigger a full rebuild
-        if: steps.latest.outputs.latest != steps.pinned.outputs.pinned
-        uses: actions/github-script@v7
-        with:
-          github-token: ${{ secrets.github_token }}
-          script: |
-            await github.rest.actions.createWorkflowDispatch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: "build-release.yml",
-              ref: "main"
-            });
-
-      - name: Push the updated pin
-        if: steps.latest.outputs.latest != steps.pinned.outputs.pinned
-        run: |
-          set -euo pipefail
+          git commit -m "Track SideStore stable release $new_tag"
           git push origin main
