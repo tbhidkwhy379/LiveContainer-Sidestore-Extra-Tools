@@ -86,6 +86,12 @@ ruby scripts/integrate-extratools.rb
 - CI pins `macos-15-intel` because arm64 runners queued too long.
 - After changing a pin, delete `Sources/*/Upstream/`: local patches block checkout.
 
+## Pairing flows
+
+- **iOS 27+:** on-device self-pairing is offered (Generate pairing file on-device). It needs a private pairing entitlement and the iOS 27 Remote Pairing host APIs, so unsigned builds use a stub (`OnDevicePairingStub`).
+- **iOS 17.4–26.x:** only importing a pairing file works (RemoteRP with `private_key`/`public_key`/`identifier`, or lockdown). Import stays available on iOS 27+ as a fallback.
+- **Receiverless Side by Side:** the target iPhone needs no receiver app. With its IP known, probe port 62078 (fast timeout) then run a lockdown Pair with a Trust prompt (Trust card shows only once lockdownd answers), using a fresh HostID (UUID) per run. Without an IP on iOS 27+, the target pairs from its own Settings via Remote Pairing (`pairPeer`), remembering `pairedAddress` in memory for retries. Records are written into the target app's container via `house_arrest_vend_container` without sending this phone's Apple ID certificate. Private pairing APIs are isolated behind `ReceiverlessPairingEngine`; unsigned builds use `ReceiverlessPairingStub`.
+
 ## Known open issues
 
 - Bonjour peers are addressed as `<service name>.local`, which is not always the

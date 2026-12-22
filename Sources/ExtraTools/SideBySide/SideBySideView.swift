@@ -24,6 +24,9 @@ struct SideBySideView: View {
     @State private var message: String?
     @State private var manualIP = ""
     @State private var manualPort = ""
+    @State private var knowsTargetIP = false
+    @State private var targetIP = ""
+    @State private var receiverlessMessage: String?
     @State private var showsTutorial = true
     /// Observed here so the tunnel hint updates when the picker changes.
     @AppStorage(VPNMode.storageKey) private var vpnMode = VPNMode.wireGuard.rawValue
@@ -37,6 +40,7 @@ struct SideBySideView: View {
 
                 discoveryCard
                 manualCard
+                receiverlessCard
                 reachabilityCard
                 pairingCard
                 tutorialCard
@@ -192,6 +196,73 @@ struct SideBySideView: View {
                     let port = UInt16(manualPort)
                     nearby.connectManually(host: manualIP, port: port)
                 }
+            }
+        }
+    }
+
+    private var receiverlessCard: some View {
+        ExtraToolsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Side by Side without a receiver app")
+                    .font(ExtraToolsTheme.titleFont())
+
+                Text("The other iPhone does not need Extra Tools or any receiver app installed. It uses iOS's own pairing services.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Toggle("I know the other iPhone's IP address", isOn: $knowsTargetIP)
+
+                if knowsTargetIP {
+                    TextField("192.168.1.20", text: $targetIP)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospaced())
+
+                    ExtraToolsPrimaryButton(
+                        title: "Probe port 62078",
+                        systemImage: "waveform.path.ecg",
+                        tint: .orange,
+                        isEnabled: !targetIP.isEmpty
+                    ) {
+                        Task {
+                            let ok = await LockdownPortProbe.probe(host: targetIP)
+                            receiverlessMessage = ok
+                                ? "Port 62078 answers."
+                                : "Port 62078 did not answer. Try Remote Pairing instead."
+                        }
+                    }
+
+                    Text("Probe port 62078 first (fast timeout), then run a lockdown Pair. The Trust card shows only once lockdownd answers. A fresh HostID (UUID) is used per run.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    if IOSVersion.isIOS27OrLater {
+                        Text("No IP: the other iPhone pairs from its own Settings (Remote Pairing). A fresh UUID identifier is used per run, and the pairing record is remembered in memory for retries.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Below iOS 27 an IP address is required for lockdown pairing.")
+                            .font(.caption)
+                            .foregroundStyle(.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if let msg = receiverlessMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Text("Pairing records are written into the target app's container (house_arrest) without sending this phone's Apple ID certificate. Private pairing APIs are isolated behind ReceiverlessPairingEngine; unsigned builds use a stub.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

@@ -137,8 +137,24 @@ struct PairingView: View {
     private var actionsCard: some View {
         ExtraToolsCard {
             VStack(spacing: 12) {
+                if IOSVersion.isIOS27OrLater {
+                    ExtraToolsPrimaryButton(
+                        title: "Generate pairing file on-device (no PC)",
+                        systemImage: "iphone.gen3",
+                        tint: .teal
+                    ) {
+                        controller.generateOnDevice()
+                    }
+                    Text("iOS 27+ can self-pair on this phone. The generated file is saved where SideStore reads it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
                 ExtraToolsPrimaryButton(
-                    title: "Import pairing file",
+                    title: IOSVersion.isIOS27OrLater
+                        ? "Import pairing file (manual fallback)"
+                        : "Import pairing file (iOS 17.4–26.x)",
                     systemImage: "square.and.arrow.down",
                     tint: .blue
                 ) {
