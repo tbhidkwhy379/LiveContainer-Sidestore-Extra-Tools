@@ -4,8 +4,8 @@ One unsigned `.ipa` that combines the official recombined **LiveContainer +
 SideStore** build with **Extra Tools**, a module of this repository.
 
 - **Host app:** LiveContainer (the single outer `.app`).
-- **Bundle ID:** `com.kdt.livecontainer.extra` (changed from upstream to avoid
-  conflicts on the same device).
+- **Bundle ID:** `com.kdt.livecontainer` (the standard LiveContainer bundle ID,
+  so existing installs and Shortcuts keep working).
 - **Built-in SideStore:** built from the pinned `LiveContainerSupport` source
   during the run and embedded as `SideStoreApp.framework`, the same way the
   official LiveContainer + SideStore build does it.

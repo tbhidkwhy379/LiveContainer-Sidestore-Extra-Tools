@@ -22,8 +22,8 @@ SWIFT_STRICT_CONCURRENCY = minimal
 MARKETING_VERSION = 1.0.0
 CURRENT_PROJECT_VERSION = 1
 
-// The host keeps its own bundle id; the built-in SideStore keeps
-// com.SideStore.SideStore so its app group stays group.com.SideStore.SideStore
-// and the certificate import path is unchanged.
-// Different from upstream LiveContainer to avoid conflicts on the same device.
-LIVECONTAINER_BUNDLE_IDENTIFIER = com.kdt.livecontainer.extra
+// The host uses the standard LiveContainer bundle id so existing installs and
+// Shortcuts keep working. The built-in SideStore keeps com.SideStore.SideStore
+// so its app group stays group.com.SideStore.SideStore and the certificate
+// import path is unchanged.
+LIVECONTAINER_BUNDLE_IDENTIFIER = com.kdt.livecontainer
