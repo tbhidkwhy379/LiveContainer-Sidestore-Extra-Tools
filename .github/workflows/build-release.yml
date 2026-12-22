@@ -81,6 +81,8 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/Loopback.conf"
           check_entry "Payload/$HOST_NAME.app/SideStore.conf"
           check_entry "Payload/$HOST_NAME.app/Frameworks/"
+          check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerShared.framework/LiveContainerShared"
+          check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
 
           # The Extra Tools code compiles into the LiveContainerSwiftUI framework
           # target, so look in both binaries. Swift stores strings shorter than
@@ -118,7 +120,7 @@ jobs:
           echo "::error title=diagnostics::project exists: $(test -d Sources/LiveContainer/Upstream/LiveContainer.xcodeproj && echo yes || echo no), ipa exists: $(test -f "$IPA_NAME" && echo yes || echo no)"
 
       - name: Upload the .ipa as an artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.IPA_NAME }}
           path: ${{ env.IPA_NAME }}
@@ -136,7 +138,7 @@ jobs:
 
     steps:
       - name: Download the .ipa artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: UnifiedSideloadHost.ipa
 

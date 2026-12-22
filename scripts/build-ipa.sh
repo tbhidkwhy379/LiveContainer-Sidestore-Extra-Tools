@@ -84,15 +84,49 @@ fi
 APP="$ARCHIVE/Products/Applications/$APP_NAME.app"
 test -d "$APP" || { echo "error: $APP not in the archive" >&2; exit 1; }
 
-echo "==> [3/3] Add local network keys to the app"
+echo "==> [3/3] Check the embedded frameworks and the bundle id"
+# The app group and the shared code live in these frameworks. A missing one
+# makes the host crash at launch, so stop before packaging.
+for fw in LiveContainerShared LiveContainerSwiftUI; do
+  if [ ! -f "$APP/Frameworks/$fw.framework/$fw" ]; then
+    echo "::error title=package::$fw.framework is not embedded in the host"
+    exit 1
+  fi
+done
+if [ ! -f "$APP/Frameworks/SideStoreSupport.framework/SideStoreSupport" ]; then
+  echo "::error title=package::SideStoreSupport.framework is not embedded in the host"
+  exit 1
+fi
+
 PLIST="$APP/Info.plist"
 test -f "$PLIST" || { echo "error: $PLIST not found" >&2; exit 1; }
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")"
+case "$BUNDLE_ID" in
+  com.kdt.livecontainer*)
+    echo "    bundle id: $BUNDLE_ID"
+    ;;
+  *)
+    echo "::error title=package::host bundle id is $BUNDLE_ID, expected com.kdt.livecontainer*"
+    exit 1
+    ;;
+esac
+
+echo "==> [3/3] Add local network keys to the app"
 LAN_NOTE="Finds another iPhone nearby so you can send an .ipa to it."
 /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LAN_NOTE" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription $LAN_NOTE" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _sideloadhost._tcp" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :NSBonjourServices:0 _sideloadhost._tcp" "$PLIST"
+
+# The signing tool puts the app group entitlement on the app. An unsigned
+# build has no entitlement at all, so also name the group in Info.plist, as
+# upstream's own CI does. Extra Tools falls back to Documents without it.
+/usr/libexec/PlistBuddy -c "Add :ALTAppGroups array" "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.SideStore.SideStore" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.SideStore.SideStore" "$PLIST"
+
+echo "    app group note: the installer must sign the app with group.com.SideStore.SideStore"
 
 rm -rf "$BUILD/Payload"
 mkdir -p "$BUILD/Payload"

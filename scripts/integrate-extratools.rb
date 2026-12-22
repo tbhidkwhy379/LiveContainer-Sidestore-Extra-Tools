@@ -126,6 +126,66 @@ end
 patch(SHARED, 'case extraTools', enum_before, enum_after, 'tab identifier')
 patch(TABVIEW, 'ExtraToolsRootView()', tab_anchor, tab_insert + tab_anchor, 'Extra Tools tab')
 
+# ------------------------------------------------------------ app group safety
+#
+# The host is built unsigned, so it carries no app group entitlement. Then
+# +[LCSharedUtils appGroupID] finds no group and the host starts no guest with
+# an app group path. A guest app asks for that group, and the guest hook passes
+# the nil path to -[NSURL fileURLWithPath:], which raises
+# "nil string parameter" and kills the guest at launch. Two patches keep the
+# lookup and the hook safe when there is no app group.
+
+APP_GROUP_LOOKUP = File.join(lc, 'LiveContainer/LCSharedUtils.m')
+GUEST_FS_HOOK = File.join(lc, 'LiveContainer/Tweaks/NSFileManager+GuestHooks.m')
+
+group_list_before = <<~'OBJ'
+        NSArray* possibleAppGroups = @[
+            [@"group.com.SideStore.SideStore" stringByAppendingPathExtension:[self teamIdentifier]],
+            [@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:[self teamIdentifier]]
+        ];
+OBJ
+
+group_list_after = <<~'OBJ'
+        // stringByAppendingPathExtension: raises on a nil team id, and an
+        // unsigned build has no team id. Build the list without that call.
+        NSString *team = [self teamIdentifier];
+        NSMutableArray<NSString *> *possibleAppGroups = [NSMutableArray array];
+        for (NSString *base in @[@"group.com.SideStore.SideStore", @"group.com.rileytestut.AltStore"]) {
+            [possibleAppGroups addObject:team.length ? [base stringByAppendingPathExtension:team] : base];
+        }
+OBJ
+
+hook_return_before = <<~'OBJ'
+    if([groupIdentifier isEqualToString:[NSClassFromString(@"LCSharedUtils") appGroupID]]) {
+        return [NSURL fileURLWithPath: NSUserDefaults.lcAppGroupPath];
+    }
+OBJ
+
+hook_return_after = <<~'OBJ'
+    // lcAppGroupPath is nil when the host has no app group, and
+    // -[NSURL fileURLWithPath:] raises on a nil path. Fall through instead.
+    NSString *lcGroupPath = NSUserDefaults.lcAppGroupPath;
+    if(lcGroupPath.length && [groupIdentifier isEqualToString:[NSClassFromString(@"LCSharedUtils") appGroupID]]) {
+        return [NSURL fileURLWithPath:lcGroupPath];
+    }
+OBJ
+
+hook_home_before = <<~'OBJ'
+        result = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/Documents/Data/AppGroup/%@", getenv("LC_HOME_PATH"), groupIdentifier]];
+OBJ
+
+hook_home_after = <<~'OBJ'
+        const char *lcHome = getenv("LC_HOME_PATH");
+        result = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/Documents/Data/AppGroup/%@", lcHome ? lcHome : "", groupIdentifier]];
+OBJ
+
+patch(APP_GROUP_LOOKUP, 'possibleAppGroups = [NSMutableArray array]',
+      group_list_before, group_list_after, 'app group lookup without a team id')
+patch(GUEST_FS_HOOK, 'NSString *lcGroupPath = NSUserDefaults.lcAppGroupPath',
+      hook_return_before, hook_return_after, 'guest hook without an app group path')
+patch(GUEST_FS_HOOK, 'const char *lcHome = getenv',
+      hook_home_before, hook_home_after, 'guest hook without LC_HOME_PATH')
+
 # ----------------------------------------------------------------- project edit
 
 project = Xcodeproj::Project.open(proj)
