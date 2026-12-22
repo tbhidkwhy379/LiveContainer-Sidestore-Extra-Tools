@@ -111,6 +111,18 @@ fi
 test -f "$APP/Frameworks/SideStoreApp.framework/LCAppInfo.plist" \
   || { echo "::error title=package::SideStoreApp LCAppInfo.plist is missing"; exit 1; }
 
+# All upstream extensions must stay in the host. If one is missing, the
+# Shortcut action or share flow breaks at runtime.
+PLUGINS="$APP/PlugIns"
+for appex in LiveProcess.appex LaunchAppExtension.appex ShareExtension.appex LiveWidgetExtension.appex; do
+  if [ ! -d "$PLUGINS/$appex" ]; then
+    echo "::error title=package::$appex is missing from PlugIns/"
+    ls "$PLUGINS" 2>/dev/null || true
+    exit 1
+  fi
+done
+echo "==> PlugIns present: $(ls "$PLUGINS")"
+
 PLIST="$APP/Info.plist"
 test -f "$PLIST" || { echo "error: $PLIST not found" >&2; exit 1; }
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")"

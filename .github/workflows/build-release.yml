@@ -87,6 +87,9 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/SideStore"
           check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/LCAppInfo.plist"
           check_entry "Payload/$HOST_NAME.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension"
+          check_entry "Payload/$HOST_NAME.app/PlugIns/LaunchAppExtension.appex/LaunchAppExtension"
+          check_entry "Payload/$HOST_NAME.app/PlugIns/ShareExtension.appex/ShareExtension"
+          check_entry "Payload/$HOST_NAME.app/PlugIns/LiveProcess.appex/LiveProcess"
 
           # The Extra Tools code compiles into the LiveContainerSwiftUI framework
           # target, so look in both binaries. Swift stores strings shorter than

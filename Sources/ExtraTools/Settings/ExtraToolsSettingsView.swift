@@ -165,7 +165,7 @@ struct ExtraToolsSettingsView: View {
         } header: {
             Text("About me")
         } footer: {
-            Text("This repository, the host and Extra Tools are licensed AGPL-3.0. The original LiveContainer and SideStore notices are kept unchanged in /Licenses/. SideStore is built from the pinned source and embedded in this .ipa; Extra Tools is original code in the same repository.")
+            Text("This repository, the host and Extra Tools are licensed AGPL-3.0. The original LiveContainer and SideStore notices are kept unchanged in /Licenses/. SideStore is built from the pinned source (stable releases only) and embedded in this .ipa; Extra Tools is original code in the same repository.")
         }
     }
 

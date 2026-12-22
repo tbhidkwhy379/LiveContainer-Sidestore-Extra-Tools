@@ -71,7 +71,7 @@ if [ -d "$WIDGET_SRC" ]; then
   rm -rf "$WIDGET"
   mkdir -p "$APP/PlugIns"
   mv "$WIDGET_SRC" "$WIDGET"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.LiveWidget" "$WIDGET/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.extra.LiveWidget" "$WIDGET/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable LiveWidgetExtension" "$WIDGET/Info.plist"
   if [ -f "$WIDGET/AltWidgetExtension" ]; then
     mv "$WIDGET/AltWidgetExtension" "$WIDGET/LiveWidgetExtension"
