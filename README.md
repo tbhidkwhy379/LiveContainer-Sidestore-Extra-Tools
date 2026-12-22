@@ -4,8 +4,9 @@ One unsigned `.ipa` that combines the official recombined **LiveContainer +
 SideStore** build with **Extra Tools**, a module of this repository.
 
 - **Host app:** LiveContainer (the single outer `.app`).
-- **Built-in SideStore:** `LiveContainerSupport` branch, embedded exactly as
-  upstream does.
+- **Built-in SideStore:** built from the pinned `LiveContainerSupport` source
+  during the run and embedded as `SideStoreApp.framework`, the same way the
+  official LiveContainer + SideStore build does it.
 - **Extra Tools:** the built-in **Function Menu** tab inside the same host app.
   There is **no** second `.ipa`.
 - **One setup:** one pairing file, one container, one WireGuard profile
@@ -23,13 +24,15 @@ Header: **Function Menu**. Four functions, nothing else.
 
 | Function | What it does |
 |---|---|
-| **Side by Side** | Finds another iPhone nearby over local Wi-Fi or peer-to-peer Wi-Fi, shows its connection state, checks the pairing file and the EMProxy tunnel, takes an `.ipa` from the document picker and sends it to that device with a live byte and percent progress bar. |
+| **Side by Side** | Finds another iPhone on the same Wi-Fi with Bonjour, or connects to the IP address from Settings › Wi-Fi, finds an open transfer port (with a manual port override), shows LAN reachability, checks the pairing file and the loopback tunnel, explains how to move a pairing file to the other phone, takes an `.ipa` and sends it with live progress. |
 | **Pairing** | One pairing file for the host and SideStore. Reads the file the built-in SideStore made, imports one you already have, validates it, keeps a copy in `Documents/ExtraTools/Pairing`, writes it into SideStore's Documents folder, shares or removes it, and asks SideStore to reload. Shows **Paired / Ready for SideStore** with **Use in SideStore**. Extra Tools does not create pairing records itself. |
-| **Entitlements** | Toggles the extra capabilities a sideloaded app can ask for — **Increased Memory Limit**, extended virtual addressing, **Game Center**, HealthKit, HomeKit, multipath networking, Wi-Fi info and debugging — then exports a real `.entitlements` property list. An imported profile or plist fills the toggles and lists unknown keys. |
-| **Location** | Interactive **MapKit** map. Drag anywhere to move the pin, or tap to jump. The pin stays in step with the latitude and longitude fields. Presets, validation, save, copy coordinates and a real GPX export. Applying the position to the device needs a helper, which this build does not include. |
+| **Entitlements** | Lists the sideloaded apps in this host with bundle ID, version and container, lets you tick the apps, toggles real capabilities (**Increased Memory Limit**, extended virtual addressing, **Game Center**, HealthKit, HomeKit, multipath networking, Wi-Fi info, debugging), marks each key as free-Apple-ID or paid-team, and saves one `.entitlements` file per selected app. An imported profile fills the toggles and lists unknown keys. |
+| **Location** | Interactive **MapKit** map. Drag anywhere to move the pin, or tap to jump. The pin stays in step with the latitude and longitude fields. Presets, validation, save, copy coordinates and a real GPX export. **Apply** and **Clear** fail honestly: a real change needs `com.apple.dt.simulatelocation` over paired developer services (`idevicesimulate`, or a linked `idevice`/RemoteXPC bridge), and this build ships no such bridge. |
 
-Settings (gear): keychain mode for Apple Account storage, `Loopback.conf`
-export, pairing location, version and license.
+Settings (gear): the **Loopback VPN selector** (WireGuard with the bundled
+`Loopback.conf`, or your installed LocalDevVPN app), keychain mode for Apple
+Account storage, `Loopback.conf` export, pairing location, **About Me** with the
+repository link, AGPL-3.0 and `/Licenses/`, version and license.
 
 ### Sign-in storage
 
@@ -50,6 +53,20 @@ Nothing is written to a file or to `UserDefaults`, except non-secret values
 `Loopback.conf` and `SideStore.conf` are inside the `.app`. One tap in Extra
 Tools › Settings opens the share sheet with `Loopback.conf` for the WireGuard
 app.
+
+### Loopback tunnel choice
+
+Extra Tools › Settings, and the Pairing screen, offer two tunnels:
+
+1. **WireGuard** — the default. Keeps the bundled `Loopback.conf` and
+   `SideStore.conf`, with one-tap **Export Loopback.conf to WireGuard**.
+2. **LocalDevVPN (already installed)** — switches the instructions and the
+   tunnel check to the LocalDevVPN app you installed. LocalDevVPN code is not
+   embedded in this `.ipa`.
+
+The choice is saved, and Side by Side, Pairing and Location show matching steps.
+Both tunnels answer on the same loopback port, so one **Check tunnel** works for
+both.
 
 ---
 
@@ -88,7 +105,7 @@ repository packages them and adds Extra Tools.
 | Project | Repository | What is used | License |
 |---|---|---|---|
 | **LiveContainer** | https://github.com/LiveContainer/LiveContainer · [releases](https://github.com/LiveContainer/LiveContainer/releases) · [docs](https://livecontainer.github.io/docs/installation/lc_sidestore) | Base host app and the official `LiveContainer + SideStore` target | **AGPL-3.0** |
-| **SideStore** (`LiveContainerSupport`) | https://github.com/LiveContainer/SideStore | Built-in SideStore as `SideStoreApp.framework` | **AGPL-3.0** |
+| **SideStore** (`LiveContainerSupport`) | https://github.com/LiveContainer/SideStore | SideStore built from the pinned source and embedded as `SideStoreApp.framework` | **AGPL-3.0** |
 
 Thank you to the LiveContainer and SideStore maintainers and contributors.
 
@@ -125,7 +142,9 @@ from other sideload helper projects are included.
 
 - `Payload/LiveContainer.app` — the LiveContainer host.
 - `Payload/LiveContainer.app/Frameworks/SideStoreApp.framework` — built-in
-  SideStore.
+  SideStore, from the pinned source.
+- `Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex` — the store's
+  widget, renamed for the host.
 - Extra Tools compiled into the host target and shown as one tab.
 - `Payload/LiveContainer.app/Loopback.conf` and `SideStore.conf`.
 
@@ -173,8 +192,10 @@ Sources/
   ExtraTools/                        the module, original code
 scripts/
   fetch-sources.sh                   pinned clone + submodules
+  build-sidestore.sh                 build the pinned SideStore unsigned
+  embed-sidestore.sh                 SideStore as SideStoreApp.framework + widget
   integrate-extratools.rb            target wiring + host patches + resources
-  build-ipa.sh                       archive unsigned, package Payload/
+  build-ipa.sh                       archive unsigned, embed, package Payload/
 .github/workflows/build-release.yml  CI build + release
 ```
 
@@ -230,22 +251,26 @@ loops, fail fast.
 
 - **Not compiled on this machine.** There is no macOS or Xcode here. The first
   real check is the GitHub Actions run.
-- **Side by Side needs a receiver.** Discovery, connection, pairing check,
-  `.ipa` picker and the upload with progress are implemented. The nearby iPhone
-  must run a receiver that accepts `POST /install` and signs the app; this
-  repository does not ship that receiver.
+- **Side by Side needs a receiver.** Bonjour discovery, manual IP, port search
+  (8987–8991, or a port you type), pairing check, `.ipa` picker and the upload
+  with progress are implemented. The other iPhone must run a receiver that
+  accepts `POST /install` and signs the app; this repository does not ship that
+  receiver.
 - **Pairing records come from SideStore or from a file.** The built-in SideStore
   runs the device pairing during its own setup and writes
   `PairingFile_RemoteRP.plist` / `PairingFile_Lockdown.plist` in its Documents
   folder. Extra Tools reads that file, or one you import. It does not link a
   pairing or tunnel library, so it cannot create a record itself.
 - **Location apply needs a helper.** The map, pin, fields, presets, validation,
-  GPX export, save and copy all work offline. Changing the position that iOS
-  reports needs the device's developer services. Use a helper that talks to
-  them, for example `idevicesimulate` from libimobiledevice on a paired
-  computer. That helper is not part of this app.
-- **Entitlements are written, not applied.** A new `.entitlements` file only
-  takes effect when the app is signed again.
+  GPX export, save and copy all work offline. Apply and Clear show the real need
+  instead of sending a request: `com.apple.dt.simulatelocation` over paired
+  developer services, for example `idevicesimulate` from libimobiledevice on a
+  paired computer, or a linked `idevice`/RemoteXPC bridge. The LocalDevVPN
+  tunnel carries SideStore traffic only; it does not provide that service.
+- **Entitlements are written, not applied.** Extra Tools saves one
+  `.entitlements` file per selected app under
+  `Documents/ExtraTools/Entitlements/<bundle-id>.entitlements`. The file only
+  takes effect when the app is signed again with a profile that allows the key.
 - **SideStore reload** uses a Darwin notification named
   `com.SideStore.PairingFileChanged`. If SideStore does not listen to it in your
   build, quit and reopen the host, and SideStore reads the new file at next use.

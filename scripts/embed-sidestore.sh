@@ -47,7 +47,9 @@ test -f "$FW/SideStore" || { echo "::error title=embed-sidestore::SideStore bina
 "$BUILD/dylibify" "$FW/SideStore" "$FW/SideStore.dylib"
 rm -f "$FW/SideStore"
 mv "$FW/SideStore.dylib" "$FW/SideStore"
-ldid -S"" "$FW/SideStore"
+# An ad-hoc signature lets dyld load the store from the host process. No
+# certificate and no team are used, so the installer still signs the app.
+codesign --force --sign - "$FW/SideStore"
 
 # The host reads this file to know how to start the embedded store.
 cp "$LC/.github/sidelc/LCAppInfo.plist" "$FW/LCAppInfo.plist"
@@ -65,7 +67,9 @@ if [ -d "$WIDGET_SRC" ]; then
   if [ -f "$WIDGET/AltWidgetExtension" ]; then
     mv "$WIDGET/AltWidgetExtension" "$WIDGET/LiveWidgetExtension"
   fi
-  ldid -S"$LC/.github/sidelc/LiveWidgetExtension_adhoc.xml" "$WIDGET/LiveWidgetExtension"
+  codesign --force --sign - \
+    --entitlements "$LC/.github/sidelc/LiveWidgetExtension_adhoc.xml" \
+    "$WIDGET/LiveWidgetExtension"
 fi
 
 # Intent definitions and metadata travel with the store.

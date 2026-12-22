@@ -5,8 +5,9 @@
 //  Copyright (C) 2026 the Unified Sideload Host contributors.
 //  Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 //
-//  Nearby sideloading: find another iPhone on the same network, check that the
-//  pairing file is ready, pick an `.ipa`, and send it to that device.
+//  Same-Wi-Fi sideloading: find the other iPhone by Bonjour or by its Wi-Fi IP,
+//  find an open transfer port, check the pairing file and the loopback tunnel,
+//  then send an `.ipa` with real byte progress.
 //
 
 import SwiftUI
@@ -21,7 +22,11 @@ struct SideBySideView: View {
     @State private var showsPicker = false
     @State private var stagedIPA: URL?
     @State private var message: String?
-    @State private var peerPort = "51820"
+    @State private var manualIP = ""
+    @State private var manualPort = ""
+    @State private var showsTutorial = true
+
+    private var connectedPeer: NearbyPeer? { nearby.connectedPeer }
 
     var body: some View {
         ScrollView {
@@ -29,7 +34,10 @@ struct SideBySideView: View {
                 ExtraToolsToolHeader(tool: .sideBySide)
 
                 discoveryCard
+                manualCard
+                reachabilityCard
                 pairingCard
+                tutorialCard
                 fileCard
                 installCard
             }
@@ -78,7 +86,7 @@ struct SideBySideView: View {
         }
     }
 
-    // MARK: - Cards
+    // MARK: - Discovery
 
     private var discoveryCard: some View {
         ExtraToolsCard {
@@ -102,8 +110,8 @@ struct SideBySideView: View {
 
                 if nearby.peers.isEmpty {
                     Text(nearby.state.isSearching
-                         ? "Open Extra Tools on the other iPhone and keep both devices on the same Wi-Fi network."
-                         : "Start the search to look for another iPhone.")
+                         ? "Open Side by Side on the other iPhone and keep both devices on the same Wi-Fi network."
+                         : "Start the search to look for another iPhone on this Wi-Fi network.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -116,45 +124,97 @@ struct SideBySideView: View {
 
                 HStack(spacing: 12) {
                     ExtraToolsPrimaryButton(
-                        title: nearby.state.isSearching ? "Searching…" : "Search for devices",
-                        systemImage: "antenna.radiowaves.left.and.right",
+                        title: nearby.state.isSearching ? "Searching…" : "Search this Wi-Fi",
+                        systemImage: "wifi",
                         tint: .teal,
                         isEnabled: !nearby.state.isSearching
                     ) {
                         nearby.start()
                     }
 
-                    if nearby.connectedPeer != nil {
+                    if connectedPeer != nil {
                         ExtraToolsPrimaryButton(title: "Disconnect", systemImage: "xmark.circle", tint: .gray) {
                             nearby.disconnect()
                         }
                     }
                 }
+
+                Text("The other iPhone must run this host with the receiver. This build sends the file; it does not sign it on the other side.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    private var pairingCard: some View {
+    private var manualCard: some View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Pairing check")
+                Text("Connect by Wi-Fi IP")
                     .font(ExtraToolsTheme.titleFont())
 
+                Text("On the other iPhone open Settings › Wi-Fi, tap the network and copy the IP Address. Type it here when Bonjour finds nothing.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 10) {
+                    TextField("192.168.1.20", text: $manualIP)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.body.monospaced())
+
+                    TextField("Port", text: $manualPort)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                }
+
+                Text("Leave Port empty to let Extra Tools find an open transfer port on that iPhone.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                ExtraToolsPrimaryButton(
+                    title: nearby.isScanning ? "Searching ports…" : "Connect by IP",
+                    systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                    tint: .teal,
+                    isEnabled: !manualIP.isEmpty && !nearby.isScanning
+                ) {
+                    let port = UInt16(manualPort)
+                    nearby.connectManually(host: manualIP, port: port)
+                }
+            }
+        }
+    }
+
+    private var reachabilityCard: some View {
+        ExtraToolsCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Network status")
+                    .font(ExtraToolsTheme.titleFont())
+
+                ExtraToolsValueRow(
+                    title: "Wi-Fi discovery",
+                    value: nearby.state.isSearching ? "Searching" : "Idle",
+                    valueColor: nearby.state.isSearching ? ExtraToolsTheme.success : .secondary
+                )
+                ExtraToolsValueRow(
+                    title: "Other iPhone",
+                    value: reachabilityText,
+                    valueColor: reachabilityColor
+                )
                 ExtraToolsValueRow(
                     title: "Pairing file",
                     value: pairing.isReadyForSideStore ? "Paired" : "Not ready",
                     valueColor: pairing.isReadyForSideStore ? ExtraToolsTheme.success : ExtraToolsTheme.warning
                 )
-                ExtraToolsValueRow(title: "EMProxy tunnel", value: tunnelText, valueColor: tunnelColor)
-
-                Text("The receiver needs a pairing file for this device. Both sides can use the file from Extra Tools › Pairing.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                ExtraToolsValueRow(title: "Loopback tunnel", value: tunnelText, valueColor: tunnelColor)
 
                 HStack(spacing: 12) {
                     ExtraToolsPrimaryButton(title: "Check tunnel", systemImage: "waveform.path.ecg", tint: .orange) {
-                        probe.check()
+                        probe.check(port: VPNMode.current.loopbackPort)
                     }
                     NavigationLink(value: ExtraTool.pairing) {
                         Label("Open Pairing", systemImage: "link.badge.plus")
@@ -169,6 +229,94 @@ struct SideBySideView: View {
             }
         }
     }
+
+    // MARK: - Pairing
+
+    private var pairingCard: some View {
+        ExtraToolsCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Pairing and tunnel")
+                    .font(ExtraToolsTheme.titleFont())
+
+                Text("Both iPhones need a pairing file for this device, and a loopback tunnel for SideStore.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                VPNModePicker()
+
+                Text(VPNMode.current.pairingHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var tutorialCard: some View {
+        ExtraToolsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showsTutorial.toggle() }
+                } label: {
+                    HStack {
+                        Label("Pairing file tutorial", systemImage: "graduationcap")
+                            .font(ExtraToolsTheme.titleFont())
+                        Spacer(minLength: 8)
+                        Image(systemName: showsTutorial ? "chevron.up" : "chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+
+                if showsTutorial {
+                    tutorialStep(
+                        1,
+                        "Get the file onto the other iPhone.",
+                        "Make the pairing file on a paired computer with `idevicepair pair`, or let SideStore make it on that phone. Then move it with AirDrop or the Files app."
+                    )
+                    tutorialStep(
+                        2,
+                        "Put it in Documents.",
+                        "In the Files app, open On My iPhone › this host › Documents, and copy PairingFile_RemoteRP.plist or PairingFile_Lockdown.plist there. You can also share the file to this app from AirDrop."
+                    )
+                    tutorialStep(
+                        3,
+                        "Trust the file.",
+                        "Open Extra Tools › Pairing, tap Refresh, check the device ID, then tap Use in SideStore. The copy goes to the built-in SideStore's Documents folder."
+                    )
+                    tutorialStep(
+                        4,
+                        "Check the tunnel.",
+                        "Turn on the tunnel for your chosen mode, then tap Check tunnel. A green check means the loopback server answers."
+                    )
+                }
+            }
+        }
+    }
+
+    private func tutorialStep(_ number: Int, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text("\(number)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Color.teal.gradient, in: Circle())
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: - File and install
 
     private var fileCard: some View {
         ExtraToolsCard {
@@ -189,16 +337,6 @@ struct SideBySideView: View {
                 ExtraToolsPrimaryButton(title: "Choose .ipa", systemImage: "doc.badge.plus", tint: .indigo) {
                     showsPicker = true
                 }
-
-                HStack(spacing: 10) {
-                    Text("Port")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("51820", text: $peerPort)
-                        .keyboardType(.numberPad)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 100)
-                }
             }
         }
     }
@@ -206,7 +344,7 @@ struct SideBySideView: View {
     private var installCard: some View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Install")
+                Text("Send")
                     .font(ExtraToolsTheme.titleFont())
 
                 Text(installStatusText)
@@ -227,10 +365,10 @@ struct SideBySideView: View {
                     }
                 } else {
                     ExtraToolsPrimaryButton(
-                        title: "Install on nearby device",
+                        title: "Send to the other iPhone",
                         systemImage: "arrow.up.forward.app",
                         tint: .teal,
-                        isEnabled: stagedIPA != nil && nearby.connectedPeer != nil
+                        isEnabled: stagedIPA != nil && connectedPeer != nil
                     ) {
                         startInstall()
                     }
@@ -239,7 +377,7 @@ struct SideBySideView: View {
         }
     }
 
-    // MARK: - Pieces
+    // MARK: - Rows
 
     private func peerRow(_ peer: NearbyPeer) -> some View {
         HStack(spacing: 12) {
@@ -252,7 +390,7 @@ struct SideBySideView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(peer.name)
                     .font(.subheadline.weight(.semibold))
-                Text(peer.localHostName)
+                Text(peer.port == 0 ? "\(peer.host) · port found on connect" : "\(peer.host):\(peer.port)")
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
             }
@@ -262,7 +400,7 @@ struct SideBySideView: View {
             Button {
                 nearby.connect(to: peer)
             } label: {
-                Text(nearby.connectedPeer == peer ? "Connected" : "Connect")
+                Text(connectedPeer == peer ? "Connected" : "Connect")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
@@ -273,30 +411,49 @@ struct SideBySideView: View {
         }
     }
 
+    // MARK: - Text
+
     private var discoveryTitle: String {
-        if let peer = nearby.connectedPeer { return "Connected to \(peer.name)" }
+        if let peer = connectedPeer { return "Connected to \(peer.name)" }
         if case .failed = nearby.state { return "Discovery stopped" }
-        if !nearby.peers.isEmpty { return "Nearby devices" }
+        if !nearby.peers.isEmpty { return "iPhones on this Wi-Fi" }
         return nearby.state.isSearching ? "Searching…" : "Not searching"
     }
 
     private var discoverySymbol: String {
-        if nearby.connectedPeer != nil { return "checkmark.circle.fill" }
+        if connectedPeer != nil { return "checkmark.circle.fill" }
         if case .failed = nearby.state { return "xmark.octagon.fill" }
         return nearby.peers.isEmpty ? "dot.radiowaves.left.and.right" : "iphone.radiowaves.left.and.right"
     }
 
     private var discoveryColor: Color {
-        if nearby.connectedPeer != nil { return ExtraToolsTheme.success }
+        if connectedPeer != nil { return ExtraToolsTheme.success }
         if case .failed = nearby.state { return ExtraToolsTheme.warning }
         return .teal
+    }
+
+    private var reachabilityText: String {
+        switch nearby.reachability {
+        case .unknown: return "Not checked"
+        case .checking(let text): return text
+        case .reachable(let text): return text
+        case .unreachable(let text): return text
+        }
+    }
+
+    private var reachabilityColor: Color {
+        switch nearby.reachability {
+        case .reachable: return ExtraToolsTheme.success
+        case .unreachable: return ExtraToolsTheme.warning
+        default: return .secondary
+        }
     }
 
     private var tunnelText: String {
         switch probe.state {
         case .idle: return "Not checked"
         case .checking: return "Checking…"
-        case .reachable: return "Up"
+        case .reachable: return "Up (port \(VPNMode.current.loopbackPort))"
         case .unreachable: return "Down"
         }
     }
@@ -312,20 +469,23 @@ struct SideBySideView: View {
     private var installStatusText: String {
         switch installer.state {
         case .idle:
-            return "Choose an .ipa and connect to a nearby device."
+            return connectedPeer == nil
+                ? "Find the other iPhone first, then choose an .ipa."
+                : "Choose an .ipa, then send it to \(connectedPeer?.name ?? "the other iPhone")."
         case .sending:
             return "Sending \(installer.fileName)…"
         case .finished:
-            return "\(installer.fileName) reached the nearby device."
+            return "\(installer.fileName) reached the other iPhone."
         case .failed(let reason):
             return reason
         }
     }
 
+    // MARK: - Actions
+
     private func startInstall() {
-        guard let stagedIPA, let peer = nearby.connectedPeer else { return }
-        let port = UInt16(peerPort) ?? 51820
-        installer.install(stagedFile: stagedIPA, to: peer, port: port)
+        guard let stagedIPA, let peer = connectedPeer else { return }
+        installer.install(stagedFile: stagedIPA, to: peer)
     }
 
     private func formatted(_ bytes: Int64) -> String {

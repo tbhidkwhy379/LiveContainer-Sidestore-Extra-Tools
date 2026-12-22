@@ -12,17 +12,24 @@ struct ExtraToolsSettingsView: View {
     @ObservedObject var pairing: PairingController
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage(VPNMode.storageKey) private var vpnMode = VPNMode.wireGuard.rawValue
+
     @State private var storageStatus = SecureAccountStore.shared.status
     @State private var exported: ExtraToolsExportedProfile?
     @State private var errorMessage: String?
     @State private var lastExport: String? = WireGuardExport.lastExportText
 
+    private let repositoryURL = URL(string: "https://github.com/tbhidkwhy379/LiveContainer-Sidestore-Extra-Tools")!
+
+    private var mode: VPNMode { VPNMode(rawValue: vpnMode) ?? .wireGuard }
+
     var body: some View {
         NavigationStack {
             Form {
-                storageSection
                 tunnelSection
+                storageSection
                 pairingSection
+                aboutMeSection
                 aboutSection
             }
             .navigationTitle("Extra Tools Settings")
@@ -53,6 +60,56 @@ struct ExtraToolsSettingsView: View {
         }
     }
 
+    // MARK: - Tunnel
+
+    private var tunnelSection: some View {
+        Section {
+            Picker("Tunnel", selection: $vpnMode) {
+                ForEach(VPNMode.allCases) { option in
+                    Text(option.title).tag(option.rawValue)
+                }
+            }
+
+            ForEach(Array(mode.setupSteps.enumerated()), id: \.offset) { index, step in
+                Label {
+                    Text(step)
+                        .font(.footnote)
+                } icon: {
+                    Text("\(index + 1)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                }
+                .foregroundStyle(.secondary)
+            }
+
+            if mode == .wireGuard {
+                Button {
+                    do {
+                        exported = ExtraToolsExportedProfile(url: try WireGuardExport.exportLoopbackConf())
+                        lastExport = WireGuardExport.lastExportText
+                    } catch {
+                        errorMessage = error.localizedDescription
+                    }
+                } label: {
+                    Label("Export Loopback.conf to WireGuard", systemImage: "square.and.arrow.up")
+                }
+
+                LabeledContent("Profile", value: WireGuardExport.isBundled ? "Bundled" : "Missing")
+                LabeledContent("Last export", value: lastExport ?? "Never")
+            } else {
+                LabeledContent("LocalDevVPN", value: "Used from your installed app")
+                LabeledContent("Bundled in this .ipa", value: "No")
+            }
+        } header: {
+            Text("Loopback tunnel")
+        } footer: {
+            Text(mode == .wireGuard
+                 ? "Turn on EMProxy (WireGuard) Server in SideStore, import the profile in the WireGuard app, and keep the tunnel on."
+                 : "Extra Tools does not bundle LocalDevVPN. Open the app you already installed and keep its tunnel on. Side by Side and Pairing change their steps to match.")
+        }
+    }
+
+    // MARK: - Storage
+
     private var storageSection: some View {
         Section {
             LabeledContent("Keychain mode", value: storageStatus.mode.title)
@@ -77,27 +134,7 @@ struct ExtraToolsSettingsView: View {
         }
     }
 
-    private var tunnelSection: some View {
-        Section {
-            Button {
-                do {
-                    exported = ExtraToolsExportedProfile(url: try WireGuardExport.exportLoopbackConf())
-                    lastExport = WireGuardExport.lastExportText
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
-            } label: {
-                Label("Export Loopback.conf to WireGuard", systemImage: "square.and.arrow.up")
-            }
-
-            LabeledContent("Profile", value: WireGuardExport.isBundled ? "Bundled" : "Missing")
-            LabeledContent("Last export", value: lastExport ?? "Never")
-        } header: {
-            Text("WireGuard")
-        } footer: {
-            Text("Turn on EMProxy (WireGuard) Server in SideStore, import the profile in the WireGuard app, and keep the tunnel on.")
-        }
-    }
+    // MARK: - Pairing
 
     private var pairingSection: some View {
         Section {
@@ -113,6 +150,25 @@ struct ExtraToolsSettingsView: View {
         }
     }
 
+    // MARK: - About
+
+    private var aboutMeSection: some View {
+        Section {
+            Link(destination: repositoryURL) {
+                Label("tbhidkwhy379/LiveContainer-Sidestore-Extra-Tools", systemImage: "link")
+                    .font(.footnote)
+            }
+
+            LabeledContent("License", value: "AGPL-3.0")
+            LabeledContent("Built-in SideStore", value: "Yes, built from source")
+            LabeledContent("Upstream notices", value: "Licenses/")
+        } header: {
+            Text("About me")
+        } footer: {
+            Text("This repository, the host and Extra Tools are licensed AGPL-3.0. The original LiveContainer and SideStore notices are kept unchanged in /Licenses/. SideStore is built from the pinned source and embedded in this .ipa; Extra Tools is original code in the same repository.")
+        }
+    }
+
     private var aboutSection: some View {
         Section {
             LabeledContent("Module", value: "Extra Tools")
@@ -122,7 +178,7 @@ struct ExtraToolsSettingsView: View {
                 LabeledContent("Version", value: version)
             }
         } header: {
-            Text("About")
+            Text("About this build")
         } footer: {
             Text("Independent build. Not an official LiveContainer or SideStore release, and not supported by those projects.")
         }

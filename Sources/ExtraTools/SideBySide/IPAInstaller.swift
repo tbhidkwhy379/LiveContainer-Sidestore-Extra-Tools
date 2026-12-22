@@ -57,7 +57,7 @@ final class IPAInstaller: NSObject, ObservableObject {
         return destination
     }
 
-    func install(stagedFile: URL, to peer: NearbyPeer, port: UInt16 = 51820) {
+    func install(stagedFile: URL, to peer: NearbyPeer, port: UInt16 = 0) {
         cancel()
         fileName = stagedFile.lastPathComponent
         progress = 0
@@ -69,7 +69,8 @@ final class IPAInstaller: NSObject, ObservableObject {
             totalBytes = 0
         }
 
-        guard let url = URL(string: "http://\(peer.localHostName):\(port)/install") else {
+        let chosenPort = port != 0 ? port : peer.port
+        guard let url = URL(string: "http://\(peer.host):\(chosenPort)/install") else {
             state = .failed("The address of \(peer.name) is not valid.")
             return
         }

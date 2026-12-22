@@ -19,6 +19,7 @@ struct PairingView: View {
                 ExtraToolsToolHeader(tool: .pairing)
 
                 statusCard
+                VPNModeCard()
                 setupCard
                 actionsCard
                 if !controller.files.isEmpty {
@@ -113,6 +114,9 @@ struct PairingView: View {
                 Open the built-in SideStore, sign in and finish its setup. When SideStore has its \
                 pairing file, tap Refresh here: Extra Tools reads the same file from SideStore's \
                 Documents folder, so you do not copy it by hand.
+
+                The pairing file and the tunnel are separate. Pick WireGuard or LocalDevVPN above, \
+                then use Check tunnel on Side by Side to see whether the loopback server answers.
                 """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)

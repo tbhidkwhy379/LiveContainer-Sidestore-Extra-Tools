@@ -49,6 +49,22 @@ enum LocationPresets {
     ]
 }
 
+enum LocationApply {
+    /// The honest answer for a real apply or clear. No request is sent.
+    static let requirement = """
+    Applying or clearing a position needs the device's developer services, and this build does \
+    not link them.
+
+    A real apply uses the service com.apple.dt.simulatelocation over a paired developer \
+    connection. On a paired computer, idevicesimulate from libimobiledevice, or a linked \
+    idevice / RemoteXPC bridge, can change the position. With the LocalDevVPN path, the tunnel \
+    only carries SideStore traffic; it does not provide that service.
+
+    The map, the pin, the coordinates, the presets, the saved point and the GPX file work \
+    without a bridge.
+    """
+}
+
 enum GPXExporter {
     static func write(_ location: SimulatedLocation, name: String = "Simulated Location") throws -> URL {
         let xml = """
@@ -100,6 +116,7 @@ struct LocationView: View {
                 inputCard
                 presetsCard
                 actionsCard
+                applyCard
                 requirementCard
             }
             .padding(.horizontal, 18)
@@ -266,6 +283,30 @@ struct LocationView: View {
                 ExtraToolsPrimaryButton(title: "Share as GPX", systemImage: "square.and.arrow.up", tint: .indigo, isEnabled: location != nil) {
                     export()
                 }
+            }
+        }
+    }
+
+    private var applyCard: some View {
+        ExtraToolsCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Apply to the device")
+                    .font(ExtraToolsTheme.titleFont())
+
+                ExtraToolsValueRow(title: "Developer bridge", value: "Not in this build", valueColor: ExtraToolsTheme.warning)
+
+                ExtraToolsPrimaryButton(title: "Apply position", systemImage: "location.fill", tint: .green, isEnabled: location != nil) {
+                    message = LocationApply.requirement
+                }
+
+                ExtraToolsPrimaryButton(title: "Clear simulated position", systemImage: "location.slash", tint: .gray) {
+                    message = LocationApply.requirement
+                }
+
+                Text("These buttons do not send a position. They show what a real apply needs instead of pretending it worked.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

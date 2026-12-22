@@ -36,10 +36,6 @@ jobs:
         with:
           xcode-version: latest
 
-      - name: Install ldid
-        # Fake-signs the built SideStore app and widget so their entitlements
-        # survive the copy into the host. No signing identity is used.
-        run: brew install ldid
 
       - name: Show tool versions
         run: |

@@ -28,11 +28,6 @@ for dep in minimuxer SideSign; do
   fi
 done
 
-# ldid fake-signs the app and its widget, so their entitlements survive the
-# copy into the host. Upstream's own build and LiveContainer's CI both use it.
-command -v ldid >/dev/null \
-  || { echo "::error title=build-sidestore::ldid is not installed"; exit 1; }
-
 mkdir -p "$BUILD"
 
 echo "==> Build SideStore from the pinned source (Release, unsigned)"
@@ -50,8 +45,11 @@ else
   exit "$STATUS"
 fi
 
-echo "==> Fake-sign and package SideStore"
-if make -C "$SS" fakesign ipa BUILD_CONFIG=Release >>"$LOG" 2>&1; then
+# No ldid here: Homebrew builds it from source on Intel runners, which is slow
+# and unreliable. The package step needs no signature, and embed-sidestore.sh
+# uses the system codesign for the dylib.
+echo "==> Package SideStore"
+if make -C "$SS" ipa BUILD_CONFIG=Release >>"$LOG" 2>&1; then
   echo "    SideStore .ipa ok"
 else
   STATUS=$?
