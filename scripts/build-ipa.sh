@@ -58,6 +58,7 @@ LOG="$BUILD/xcodebuild.log"
 if xcodebuild archive \
   -project "$LC/LiveContainer.xcodeproj" \
   -scheme "$APP_NAME" \
+  -xcconfig "$ROOT/Configs/Host.xcconfig" \
   -sdk iphoneos \
   -arch arm64 \
   -configuration Release \

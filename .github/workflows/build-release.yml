@@ -113,7 +113,7 @@ jobs:
           # The host must answer the SideStore URL scheme and name the app
           # group, or the embedded store cannot start.
           plist="$(unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Info.plist" | strings)"
-          if printf '%s' "$plist" | grep -q "sidestore-com.kdt.livecontainer"; then
+          if printf '%s' "$plist" | grep -q "sidestore-com.kdt.livecontainer.extra"; then
             echo "ok: SideStore URL scheme in Info.plist"
           else
             echo "::error title=ipa-check::no SideStore URL scheme in Info.plist"
