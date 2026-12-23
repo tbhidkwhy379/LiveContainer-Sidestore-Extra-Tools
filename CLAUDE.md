@@ -80,13 +80,17 @@ Passwords are never stored. `theirs` stays memory-only.
 - LiveContainer itself (`com.kdt.livecontainer`) is included in the entitlement
   app picker; its extensions (`com.kdt.livecontainer.*`) and guest apps inside
   LiveContainer are excluded.
-- Free Apple ID entitlement rules follow SideSign's `freeEntitlements`; paid-only
-  keys are clearly marked in the UI, stripped on save/apply/install, and reported.
+- Entitlements are not locked or stripped by Extra Tools. Every selected key is
+  attempted on any Apple ID like siboot; Apple's rejection is reported per key.
   App Groups are written as `group.<bundleID>.<teamID>`.
 - Pairing files are persistent. Never delete or overwrite an existing saved
   pairing automatically; only the confirmed Reset / Unpair action removes files.
 - DDI mount checks for an already-mounted personalized image and Developer Mode
-  first, surfaces the device error code, and offers Clear / Re-download DDI cache.
+  first, surfaces the device error code, and repairs a corrupt cache on Apply.
+- Background keep-alive uses `BackgroundKeepAlive` (CLLocationManager every 7 s,
+  `isIdleTimerDisabled`, background task renewal) during pairing, Side by Side
+  install/refresh and simulated location sessions. `UIBackgroundModes` includes
+  `location`.
 - Long-running state lives in shared model objects, so tab switches don't cancel it.
 - Do not fake success. Say what a feature needs.
 - Never save or log an Apple ID password. Never revoke a certificate without asking.
@@ -102,7 +106,9 @@ Passwords are never stored. `theirs` stays memory-only.
 - **One App Group value:** `group.com.SideStore.SideStore`. The host and
   widget entitlements, `Info.plist` `ALTAppGroups` and the SideStore hook must
   match. The lookup reads `ALTAppGroups`, the provisioning profile and the
-  process entitlements first, then team-suffixed forms.
+  process entitlements first (and the parent app bundle in extensions), then
+  team-suffixed forms. Shortcuts/Share extensions fall back to
+  `UserDefaults.standard` when no App Group is usable.
 - **SideStore gets no app group file hook** (`if(!isSideStore)` in upstream).
   If `containerURL` returns nil, `FileManager+SharedDirectories.swift` falls
   back to `Library/Application Support/SideStore` in the host sandbox with a
@@ -117,6 +123,11 @@ Passwords are never stored. `theirs` stays memory-only.
   or sign-in panics. Keep `ring` in both `idevice` and `isideload`.
 - **Tunnel:** reach this iPhone at `10.7.0.1` (lockdownd 62078, RemotePairing
   49152). EMProxy's 51820 is UDP.
+- **Pairing identity:** each self-pairing uses a unique sending host, pairing
+  identifier and UDID so it does not collide with siboot or older known hosts.
+- **Anisette:** bridge uses server `/v3/client_info` (`set_client_info_override(None)`)
+  and drops `ani_state` when that identity changes. SideSign retries once with a
+  fresh blob on `-45061` / `-2`; SideStore reads `/v3/client_info` for its headers.
 - **Pairing handoff:** write `ALTPairingFile.mobiledevicepairing` to SideStore's
   Documents; SideStore migrates it and selects the protocol. The integration
   script removes SideStore's stale `isPairingReset` guards so a saved file always

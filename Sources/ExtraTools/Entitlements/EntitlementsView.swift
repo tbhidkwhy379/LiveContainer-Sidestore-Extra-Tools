@@ -8,8 +8,9 @@
 //  Pick the standalone apps installed directly on this iPhone, turn on the
 //  capabilities they should ask for, and save one `.entitlements` file per
 //  app. Apps inside LiveContainer are never listed and get no custom
-//  entitlements. The UI marks which keys work with a free Apple ID and which
-//  need a paid developer team. Exporting a file does not sign anything.
+//  entitlements. Every key can be toggled on any Apple ID; Extra Tools attempts
+//  all selected keys and reports only what Apple rejects. Exporting a file does
+//  not sign anything.
 //  Increased Memory Limit is turned on for real by DeviceAppsCard.
 //
 
@@ -195,17 +196,10 @@ struct EntitlementsView: View {
                     ExtraToolsStatusPill(text: "\(selected.count) on", systemImage: "switch.2", tint: .purple)
                 }
 
-                if account.isFreeTeam {
-                    Text("Signed in with a free Apple ID. Paid-only capabilities are disabled here and stripped from saves and applies; Apple never receives them.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if !account.hasActiveSession && !account.isRestoring {
-                    Text("Sign in to Your Apple ID to mark paid-only capabilities as unavailable for a free account.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text("Every capability can be turned on here. Extra Tools asks Apple to apply or map each selected key; if Apple rejects one for this account, only that key is reported as rejected.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                 ForEach(EntitlementCatalog.groups, id: \.self) { group in
                     VStack(alignment: .leading, spacing: 10) {
@@ -277,14 +271,12 @@ struct EntitlementsView: View {
                     .font(.subheadline.weight(.semibold))
 
                 Text("""
-                Free Apple ID: App Groups (mapped to group.<bundleID>.<teamID>), Inter-App Audio, \
-                get-task-allow, Increased Memory Limit, Increased Debugging Memory Limit and Extended \
-                Virtual Addressing. Increased Memory Limit is enabled on the App ID and works on free \
-                accounts; turn it on above, then refresh the app.
+                App Groups are mapped to group.<bundleID>.<teamID>. Increased Memory Limit, Inter-App Audio, \
+                get-task-allow, Increased Debugging Memory Limit and Extended Virtual Addressing are also \
+                requested on the App ID.
 
-                Paid developer team only: Game Center, HealthKit, HomeKit, Multipath Networking and \
-                Wi-Fi Info. On a free account these keys are disabled/stripped and reported clearly \
-                instead of causing an opaque signing failure.
+                Game Center, HealthKit, HomeKit, Multipath Networking and Wi-Fi Info can be toggled too. \
+                Extra Tools tries to apply each one and reports only the keys Apple refuses for this account.
 
                 A .entitlements file records what you want. SideStore refresh applies it when the app \
                 is in its Apps folder; Apply to selected App IDs changes the App ID capabilities now.
@@ -348,7 +340,7 @@ struct EntitlementsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("A standalone app keeps its old rights until it is signed again with this file. When SideStore has the app in its Apps folder, Extra Tools also writes the custom entitlements file SideStore reads at the next refresh. Apply to selected App IDs turns on App Groups, Increased Memory Limit, Inter-App Audio and the other App ID capabilities Apple allows; paid-only keys are stripped with a clear result on a free Apple ID. Apps inside LiveContainer are not changed.")
+                Text("A standalone app keeps its old rights until it is signed again with this file. When SideStore has the app in its Apps folder, Extra Tools also writes the custom entitlements file SideStore reads at the next refresh. Apply to selected App IDs tries to turn on every selected App ID capability; Apple's answer shows which keys the account supports. Apps inside LiveContainer are not changed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -363,13 +355,9 @@ struct EntitlementsView: View {
         if targetApps.isEmpty {
             return "Select at least one standalone app above."
         }
-        let paid = selected.filter { EntitlementCatalog.capability(forKey: $0)?.needsPaidTeam == true }.count
-        let free = selected.count - paid
-        var summary = "\(selected.count) key\(selected.count == 1 ? "" : "s") for \(targetApps.count) app\(targetApps.count == 1 ? "" : "s"): \(free) work on a free Apple ID, \(paid) need a paid developer team."
-        if account.isFreeTeam && paid > 0 {
-            summary += " You are signed in with a free Apple ID, so \(paid) paid-only key\(paid == 1 ? "" : "s") will be stripped."
-        } else if !account.hasActiveSession && !account.isRestoring {
-            summary += " Sign in to see which keys your account supports."
+        var summary = "\(selected.count) key\(selected.count == 1 ? "" : "s") for \(targetApps.count) app\(targetApps.count == 1 ? "" : "s"). Extra Tools will try to apply all of them and report any key Apple refuses for this account."
+        if !account.hasActiveSession && !account.isRestoring {
+            summary += " Sign in to apply them to App IDs."
         }
         return summary
     }
@@ -377,11 +365,9 @@ struct EntitlementsView: View {
     // MARK: - Rows
 
     private func capabilityRow(_ capability: EntitlementCapability) -> some View {
-        let unsupportedOnFree = account.isFreeTeam && capability.needsPaidTeam
-        return Toggle(isOn: Binding(
+        Toggle(isOn: Binding(
             get: { selected.contains(capability.key) },
             set: { isOn in
-                guard !unsupportedOnFree else { return }
                 if isOn {
                     selected.insert(capability.key)
                 } else {
@@ -390,27 +376,8 @@ struct EntitlementsView: View {
             }
         )) {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(capability.title)
-                        .font(.subheadline.weight(.medium))
-                    Text(capability.availabilityLabel)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            (capability.needsPaidTeam ? Color.orange : Color.green).opacity(0.16),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(capability.needsPaidTeam ? .orange : .green)
-                    if unsupportedOnFree {
-                        Text("unsupported on free Apple ID")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.red.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.red)
-                    }
-                }
+                Text(capability.title)
+                    .font(.subheadline.weight(.medium))
                 Text(capability.detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -421,8 +388,6 @@ struct EntitlementsView: View {
             }
         }
         .tint(.purple)
-        .disabled(unsupportedOnFree)
-        .opacity(unsupportedOnFree ? 0.65 : 1)
     }
 
     // MARK: - Actions
@@ -476,7 +441,7 @@ struct EntitlementsView: View {
                 lines.append("SideStore's Apps folder has no matching app entry yet; the .entitlements file is saved in Extra Tools.")
             }
             if !outcome.stripped.isEmpty {
-                lines.append("Stripped for a free Apple ID: \(outcome.stripped.joined(separator: ", ")).")
+                lines.append("Rejected by Apple: \(outcome.stripped.joined(separator: ", ")).")
             }
             if let teamID = outcome.usedTeamID, selected.contains("com.apple.security.application-groups") {
                 lines.append("App Groups use the team ID \(teamID).")

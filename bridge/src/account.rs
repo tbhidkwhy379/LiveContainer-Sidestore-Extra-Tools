@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
+use isideload::anisette::{AnisetteProvider, remote_v3::RemoteV3AnisetteProvider};
 use isideload::auth::apple_account::{AppToken, AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse};
 use isideload::dev::app_groups::AppGroupsApi;
 use isideload::dev::app_ids::{AppId, AppIdsApi};
@@ -26,18 +26,6 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::{Events, Result, device, fail, text};
-
-/// Entitlements SideSign allows on a free Apple ID team.
-/// Paid-only keys are stripped before signing instead of causing an opaque
-/// Apple signing failure.
-const FREE_ENTITLEMENTS: &[&str] = &[
-    "com.apple.security.application-groups",
-    "inter-app-audio",
-    "get-task-allow",
-    "com.apple.developer.kernel.increased-memory-limit",
-    "com.apple.developer.kernel.increased-debugging-memory-limit",
-    "com.apple.developer.kernel.extended-virtual-addressing",
-];
 
 #[derive(Clone)]
 struct Account {
@@ -70,25 +58,32 @@ async fn account(request: &Value) -> Result<Account> {
         .ok_or_else(|| "sign in with the Apple ID first".to_string())
 }
 
-fn free_entitlement(key: &str) -> bool {
-    FREE_ENTITLEMENTS.contains(&key)
-}
-
-fn free_reason(key: &str) -> String {
-    format!(
-        "{key} is not supported by Apple on a free Apple ID account. \
-         It needs a paid developer team and was stripped from this operation."
-    )
-}
-
 async fn anisette(request: &Value, storage_dir: &PathBuf) -> Result<RemoteV3AnisetteProvider> {
     std::fs::create_dir_all(storage_dir).map_err(fail("storage folder"))?;
-    RemoteV3AnisetteProvider::new(
+    // Use the client_info the anisette server currently reports. Hard-coding an
+    // older Mac model on our side causes Apple GrandSlam error -29004 when the
+    // server changes the model it emulates.
+    let provider = RemoteV3AnisetteProvider::new(
         text(request, "anisette_url")?,
         Box::new(FsStorage::new(storage_dir.clone())),
         "0".to_string(),
     )
-    .map_err(fail("anisette"))
+    .map_err(fail("anisette"))?
+    .set_client_info_override(None);
+
+    // If the server's identity changed since the saved state was provisioned,
+    // drop the old anisette state so a fresh identity is provisioned that
+    // matches the current client_info.
+    if let Ok(info) = provider.get_client_info().await {
+        let fingerprint = format!("{}\n{}\n", info.client_info, info.user_agent);
+        let marker = storage_dir.join("ani_client_info");
+        let previous = std::fs::read_to_string(&marker).unwrap_or_default();
+        if previous != fingerprint {
+            let _ = std::fs::remove_file(storage_dir.join("ani_state"));
+            let _ = std::fs::write(&marker, fingerprint);
+        }
+    }
+    Ok(provider)
 }
 
 async fn first_team(session: &mut DeveloperSession) -> Result<DeveloperTeam> {
@@ -312,7 +307,7 @@ pub async fn sign_out(request: &Value) -> Result<Value> {
 
 /// Signs `ipa_path` for the paired iPhone, installs it over the tunnel and
 /// hands it the pairing file. Unsupported free-account entitlements are
-/// stripped and reported in `entitlement_report`.
+/// attempted and reported in `entitlement_report`.
 pub async fn install(request: &Value, events: Events) -> Result<Value> {
     let account = account(request).await?;
     let ipa = PathBuf::from(text(request, "ipa_path")?);
@@ -329,15 +324,10 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
             .iter()
             .any(|key| key == "com.apple.developer.kernel.increased-memory-limit");
 
-    let mut unsupported: Vec<Value> = Vec::new();
-    let mut accepted: Vec<String> = Vec::new();
-    for key in &requested {
-        if account.team_free && !free_entitlement(key) {
-            unsupported.push(json!({ "key": key, "reason": free_reason(key) }));
-        } else {
-            accepted.push(key.clone());
-        }
-    }
+    // Attempt every requested entitlement. Apple's provisioning server decides
+    // what the account supports; nothing is stripped before the attempt.
+    let accepted: Vec<String> = requested.clone();
+    let unsupported: Vec<Value> = Vec::new();
 
     events.progress("Connecting to the iPhone", 0.02);
     let mut tunnel = device::tunnel(text(request, "host")?, pairing_path).await?;
@@ -406,8 +396,9 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
             if account.team_free {
                 format!(
                     "sign: {error}\n\
-                     This is a free Apple ID. Paid-only entitlements are stripped before signing; \
-                     if this mentions an entitlement, turn it off on the Entitlements page."
+                     Apple refused this signing or entitlement for this Apple ID. Extra Tools \
+                     attempted every selected entitlement; turn off the one named in this message \
+                     on the Entitlements page and try again."
                 )
             } else {
                 format!("sign: {error}")
@@ -464,7 +455,7 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
             "accepted": accepted,
             "unsupported": unsupported,
             "note": "App Groups and Increased Memory Limit are registered on the App ID during signing. \
-                     Paid-only entitlements are stripped on free Apple IDs."
+                     Every requested entitlement is attempted; Apple's rejection is reported when signing fails."
         }
     }))
 }
@@ -572,6 +563,14 @@ async fn apply_key(
             enable_feature(session, team, app_id, "gameCenter").await?;
             Ok("enabled Game Center on the App ID".to_string())
         }
+        "com.apple.developer.healthkit" => {
+            enable_feature(session, team, app_id, "healthKit").await?;
+            Ok("enabled HealthKit on the App ID".to_string())
+        }
+        "com.apple.developer.homekit" => {
+            enable_feature(session, team, app_id, "homeKit").await?;
+            Ok("enabled HomeKit on the App ID".to_string())
+        }
         "com.apple.developer.networking.multipath" => {
             enable_feature(session, team, app_id, "multipath").await?;
             Ok("enabled Multipath Networking on the App ID".to_string())
@@ -587,8 +586,8 @@ async fn apply_key(
     }
 }
 
-/// Applies chosen entitlements to existing App IDs. Free accounts skip or
-/// clearly report paid-only keys. Returns one outcome per app and key.
+/// Applies chosen entitlements to existing App IDs. Every selected key is
+/// attempted and Apple's answer is reported per app and key.
 pub async fn apply_entitlements(request: &Value) -> Result<Value> {
     let account = account(request).await?;
     let mut session = account.session.clone();
@@ -631,15 +630,6 @@ pub async fn apply_entitlements(request: &Value) -> Result<Value> {
             continue;
         };
         for key in &keys {
-            if account.team_free && !free_entitlement(key) {
-                outcomes.push(json!({
-                    "bundle_id": bundle_id,
-                    "key": key,
-                    "status": "unsupported",
-                    "detail": free_reason(key)
-                }));
-                continue;
-            }
             match apply_key(&mut session, &team, &mut app_id, bundle_id, key).await {
                 Ok(detail) => outcomes.push(json!({
                     "bundle_id": bundle_id,
@@ -652,7 +642,7 @@ pub async fn apply_entitlements(request: &Value) -> Result<Value> {
                     "key": key,
                     "status": "failed",
                     "detail": if account.team_free {
-                        format!("{error} (free Apple ID accounts may not support this capability)")
+                        format!("Apple refused this capability: {error}")
                     } else {
                         error
                     }

@@ -318,32 +318,7 @@ struct LocationView: View {
                     }
                 }
 
-                Divider()
-
-                Text("DDI cache recovery")
-                    .font(.subheadline.weight(.semibold))
-
-                ExtraToolsPrimaryButton(
-                    title: "Clear / Re-download DDI cache",
-                    systemImage: "arrow.down.circle",
-                    tint: .teal,
-                    isEnabled: Bridge.isAvailable && !bridge.isBusy
-                ) {
-                    Task {
-                        do { try await bridge.redownloadDDICache() } catch { message = error.localizedDescription }
-                    }
-                }
-
-                ExtraToolsPrimaryButton(
-                    title: "Clear DDI cache only",
-                    systemImage: "trash",
-                    tint: .orange,
-                    isEnabled: Bridge.isAvailable && !bridge.isBusy
-                ) {
-                    bridge.clearDDICache()
-                }
-
-                Text("Needs Developer Mode, an unlocked iPhone, the saved pairing file and the loopback tunnel. The first use downloads Apple's developer disk image (personalized DDI). If mounting fails with ImageMountFailed or the device returns another code, keep the iPhone unlocked, check Settings → Privacy & Security → Developer Mode, then tap Clear / Re-download DDI cache to replace a corrupted or mismatched cache. Extra Tools checks for an already-mounted personalized DDI before mounting again. The position lasts while Extra Tools stays open; if iOS closes it, the real position returns.")
+                Text("Needs Developer Mode, an unlocked iPhone, the saved pairing file and the loopback tunnel. The first use downloads Apple's developer disk image (personalized DDI). Extra Tools keeps the app alive in the background with location updates every 7 seconds, so iOS does not suspend the simulated location session. The position lasts while Extra Tools keeps the session open; clear it to return to the real position.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

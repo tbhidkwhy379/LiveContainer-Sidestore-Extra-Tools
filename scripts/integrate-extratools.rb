@@ -229,35 +229,46 @@ app_group_method_after = <<'OBJ'
         }
     };
 
-    // ALTAppGroups from the host Info.plist: the signer registers and grants
-    // these groups. Check them before any hard-coded fallback.
+    // ALTAppGroups from Info.plist and the embedded provisioning profile. In
+    // an app extension, the host app bundle holds those values.
     NSBundle *hostBundle = lcMainBundle ?: NSBundle.mainBundle;
-    id altGroups = [hostBundle objectForInfoDictionaryKey:@"ALTAppGroups"];
-    if ([altGroups isKindOfClass:NSArray.class]) {
-        for (id group in (NSArray *)altGroups) {
-            addWithTeamSuffix(group);
+    NSMutableArray<NSBundle *> *groupBundles = [NSMutableArray array];
+    if (hostBundle) {
+        [groupBundles addObject:hostBundle];
+    }
+    if ([hostBundle.bundlePath.pathExtension isEqualToString:@"appex"]) {
+        NSBundle *parentBundle = [NSBundle bundleWithURL:[[hostBundle.bundleURL URLByDeletingLastPathComponent] URLByDeletingLastPathComponent]];
+        if (parentBundle && ![groupBundles containsObject:parentBundle]) {
+            [groupBundles addObject:parentBundle];
         }
     }
+    for (NSBundle *groupBundle in groupBundles) {
+        id altGroups = [groupBundle objectForInfoDictionaryKey:@"ALTAppGroups"];
+        if ([altGroups isKindOfClass:NSArray.class]) {
+            for (id group in (NSArray *)altGroups) {
+                addWithTeamSuffix(group);
+            }
+        }
 
-    // The embedded provisioning profile has the exact granted group names.
-    NSData *profileData = [NSData dataWithContentsOfURL:[hostBundle.bundleURL URLByAppendingPathComponent:@"embedded.mobileprovision"]];
-    if (profileData.length) {
-        NSData *xmlStart = [@"<?xml" dataUsingEncoding:NSUTF8StringEncoding];
-        NSData *xmlEnd = [@"</plist>" dataUsingEncoding:NSUTF8StringEncoding];
-        NSRange startRange = [profileData rangeOfData:xmlStart options:0 range:NSMakeRange(0, profileData.length)];
-        if (startRange.location != NSNotFound) {
-            NSRange searchRange = NSMakeRange(startRange.location, profileData.length - startRange.location);
-            NSRange endRange = [profileData rangeOfData:xmlEnd options:0 range:searchRange];
-            if (endRange.location != NSNotFound) {
-                NSRange plistRange = NSMakeRange(startRange.location, NSMaxRange(endRange) - startRange.location);
-                NSData *plistData = [profileData subdataWithRange:plistRange];
-                id plist = [NSPropertyListSerialization propertyListWithData:plistData options:0 format:nil error:nil];
-                if ([plist isKindOfClass:NSDictionary.class]) {
-                    id entitlements = ((NSDictionary *)plist)[@"Entitlements"];
-                    id groups = [entitlements isKindOfClass:NSDictionary.class] ? ((NSDictionary *)entitlements)[@"com.apple.security.application-groups"] : nil;
-                    if ([groups isKindOfClass:NSArray.class]) {
-                        for (id group in (NSArray *)groups) {
-                            addWithTeamSuffix(group);
+        NSData *profileData = [NSData dataWithContentsOfURL:[groupBundle.bundleURL URLByAppendingPathComponent:@"embedded.mobileprovision"]];
+        if (profileData.length) {
+            NSData *xmlStart = [@"<?xml" dataUsingEncoding:NSUTF8StringEncoding];
+            NSData *xmlEnd = [@"</plist>" dataUsingEncoding:NSUTF8StringEncoding];
+            NSRange startRange = [profileData rangeOfData:xmlStart options:0 range:NSMakeRange(0, profileData.length)];
+            if (startRange.location != NSNotFound) {
+                NSRange searchRange = NSMakeRange(startRange.location, profileData.length - startRange.location);
+                NSRange endRange = [profileData rangeOfData:xmlEnd options:0 range:searchRange];
+                if (endRange.location != NSNotFound) {
+                    NSRange plistRange = NSMakeRange(startRange.location, NSMaxRange(endRange) - startRange.location);
+                    NSData *plistData = [profileData subdataWithRange:plistRange];
+                    id plist = [NSPropertyListSerialization propertyListWithData:plistData options:0 format:nil error:nil];
+                    if ([plist isKindOfClass:NSDictionary.class]) {
+                        id entitlements = ((NSDictionary *)plist)[@"Entitlements"];
+                        id groups = [entitlements isKindOfClass:NSDictionary.class] ? ((NSDictionary *)entitlements)[@"com.apple.security.application-groups"] : nil;
+                        if ([groups isKindOfClass:NSArray.class]) {
+                            for (id group in (NSArray *)groups) {
+                                addWithTeamSuffix(group);
+                            }
                         }
                     }
                 }
@@ -291,7 +302,9 @@ app_group_method_after = <<'OBJ'
 
 + (NSString *)appGroupID {
     static dispatch_once_t once;
-    static NSString *appGroupID = nil;
+    // Keep the upstream "Unknown" default: callers pass this value to
+    // containerURLForSecurityApplicationGroupIdentifier: and containsString:.
+    static NSString *appGroupID = @"Unknown";
 OBJ
 
 app_group_entitlement_before = <<'OBJ'
@@ -346,6 +359,287 @@ patch(GUEST_FS_HOOK, 'const char *lcHome = getenv',
 # Do not add a fallback folder to +[LCSharedUtils appGroupPath] on its own.
 # LCBootstrap.m asks NSFileManager for the group container directly, so the UI
 # and the guest launcher would disagree about where shared apps live.
+
+# ------------------------------------------- Shortcuts shared defaults fallback
+#
+# On launch via Shortcuts (Launch App / livecontainer://), the Launch App
+# extension needs shared defaults. If the signed App Group is unavailable at
+# runtime, fall back to UserDefaults.standard instead of throwing
+# "lcSharedDefaults failed to initialize, because no app group was found".
+
+LAUNCH_INTENT = File.join(lc, 'LaunchAppExtension/LaunchAppIntent.swift')
+SHARE_MODEL = File.join(lc, 'ShareExtension/ShareExtensionViewModel.swift')
+BOOTSTRAP = File.join(lc, 'LiveContainer/LCBootstrap.m')
+
+launch_defaults_before = <<'SWIFT'
+        guard
+            let appGroupId = LCSharedUtils.appGroupID(),
+            let lcSharedDefaults = UserDefaults(suiteName: appGroupId)
+        else {
+            throw LaunchAppExtensionError("lcSharedDefaults failed to initialize, because no app group was found. Did you sign LiveContainer correctly?")
+        }
+SWIFT
+
+launch_defaults_after = <<'SWIFT'
+        // Resolve the real signed App Group. If this build has no usable app
+        // group at runtime, fall back to UserDefaults.standard so Shortcuts
+        // still works instead of failing with "no app group was found".
+        let lcSharedDefaults: UserDefaults
+        if let appGroupId = LCSharedUtils.appGroupID(),
+           appGroupId != "Unknown",
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) != nil,
+           let shared = UserDefaults(suiteName: appGroupId) {
+            lcSharedDefaults = shared
+        } else {
+            lcSharedDefaults = UserDefaults.standard
+        }
+SWIFT
+
+share_defaults_before = "        sharedDefaults = UserDefaults(suiteName: LCSharedUtils.appGroupID())\n"
+
+share_defaults_after = <<'SWIFT'
+        if let group = LCSharedUtils.appGroupID(), group != "Unknown",
+           FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil {
+            sharedDefaults = UserDefaults(suiteName: group)
+        } else {
+            sharedDefaults = UserDefaults.standard
+        }
+SWIFT
+
+bootstrap_defaults_before = <<'OBJ'
++ (instancetype)lcSharedDefaults {
+    if(!lcSharedDefaults) {
+        lcSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName: [LCSharedUtils appGroupID]];
+    }
+    return lcSharedDefaults;
+}
+OBJ
+
+bootstrap_defaults_after = <<'OBJ'
++ (instancetype)lcSharedDefaults {
+    if(!lcSharedDefaults) {
+        NSString *lcGroup = [LCSharedUtils appGroupID];
+        if(lcGroup.length && ![lcGroup isEqualToString:@"Unknown"] && [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:lcGroup]) {
+            lcSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:lcGroup];
+        }
+        if(!lcSharedDefaults) {
+            lcSharedDefaults = NSUserDefaults.standardUserDefaults;
+        }
+    }
+    return lcSharedDefaults;
+}
+OBJ
+
+bootstrap_main_before = "    lcMainBundle = [NSBundle mainBundle];\n    lcUserDefaults = NSUserDefaults.standardUserDefaults;\n    \n    lcSharedDefaults = [[NSUserDefaults alloc] initWithSuiteName: [LCSharedUtils appGroupID]];\n"
+
+bootstrap_main_after = "    lcMainBundle = [NSBundle mainBundle];\n    lcUserDefaults = NSUserDefaults.standardUserDefaults;\n    \n    lcSharedDefaults = [NSUserDefaults lcSharedDefaults];\n"
+
+patch(LAUNCH_INTENT, 'fall back to UserDefaults.standard so Shortcuts',
+      launch_defaults_before, launch_defaults_after, 'Launch App shared defaults fallback')
+patch(SHARE_MODEL, 'if let group = LCSharedUtils.appGroupID(), group != "Unknown"',
+      share_defaults_before, share_defaults_after, 'Share extension shared defaults fallback')
+patch(BOOTSTRAP, 'NSString *lcGroup = [LCSharedUtils appGroupID];',
+      bootstrap_defaults_before, bootstrap_defaults_after, 'lcSharedDefaults fallback')
+patch(BOOTSTRAP, 'lcSharedDefaults = [NSUserDefaults lcSharedDefaults];',
+      bootstrap_main_before, bootstrap_main_after, 'LiveContainerMain shared defaults fallback')
+
+# ------------------------------------------- anisette provisioning and identity
+#
+# SideStore remote anisette returns GetHeadersError -45061 when its saved
+# adi.pb is stale or was provisioned for a different server/profile. Re-provision
+# once with a fresh identity instead of failing. Also use the Mac identity the
+# active anisette server reports (/v3/client_info), so provisioning and
+# GrandSlam login agree when the server changes its model (Apple -29004).
+
+SIDESIGN_ANISETTE = File.join(ss, 'Dependencies/SideSign/Sources/Anisette/AnisetteDataManager.swift')
+SIDESTORE_ANISETTE_PROVIDER = File.join(ss, 'SideStore/Core/Anisette/AnisetteProvider.swift')
+
+anisette_fetch_before = <<'SWIFT'
+        let clientInfo = headers?.clientInfo ?? Constants.Anisette.defaultClientInfo
+        let client = try await getClient(for: resolvedMode, clientInfo: clientInfo)
+
+        do {
+            let (rawHeaders, newBlob) = try await client.getAnisetteData(
+                identifier: identifier,
+                storage: .memory(existingBlob: existingAdiBlob),
+                headers: headers
+            )
+
+            let anisetteData = try Self.validateAndCreateAnisetteData(from: rawHeaders)
+
+            if case .remote(let serverURL) = resolvedMode {
+                remoteCache = RemoteAnisetteCacheEntry(
+                    serverURL: serverURL,
+                    identifier: identifier,
+                    data: anisetteData,
+                    newAdiBlob: newBlob,
+                    timestamp: Date()
+                )
+            }
+
+            return (anisetteData, newBlob)
+        } catch {
+SWIFT
+
+anisette_fetch_after = <<'SWIFT'
+        let clientInfo = headers?.clientInfo ?? Constants.Anisette.defaultClientInfo
+        let client = try await getClient(for: resolvedMode, clientInfo: clientInfo)
+
+        do {
+            return try await fetchWithReprovision(
+                client: client,
+                resolvedMode: resolvedMode,
+                identifier: identifier,
+                existingAdiBlob: existingAdiBlob,
+                headers: headers
+            )
+        } catch {
+SWIFT
+
+anisette_copycache_before = <<'SWIFT'
+            if case .remote(let serverURL) = resolvedMode, remoteCache?.serverURL == serverURL {
+                remoteCache = nil
+            }
+            if let errorHandler = onError {
+                let shouldContinue = try await errorHandler(error)
+                guard shouldContinue else {
+                    throw error
+                }
+            }
+            throw error
+        }
+    }
+
+    private func getClient(for mode: AnisetteMode, clientInfo: String) async throws -> AnisetteClient {
+SWIFT
+
+anisette_copycache_after = <<'SWIFT'
+            if case .remote(let serverURL) = resolvedMode, remoteCache?.serverURL == serverURL {
+                remoteCache = nil
+            }
+            if let errorHandler = onError {
+                let shouldContinue = try await errorHandler(error)
+                guard shouldContinue else {
+                    throw error
+                }
+            }
+            throw error
+        }
+    }
+
+    /// Fetches headers once. If the server says the saved adi.pb is not
+    /// provisioned (-45061), drops it and provisions a fresh identity once
+    /// against the same server, then tries again.
+    private func fetchWithReprovision(
+        client: AnisetteClient,
+        resolvedMode: AnisetteMode,
+        identifier: UUID,
+        existingAdiBlob: Data?,
+        headers: AnisetteRequestHeaders?
+    ) async throws -> (data: AnisetteData, newAdiBlob: Data?) {
+        func attempt(_ blob: Data?) async throws -> (data: AnisetteData, newAdiBlob: Data?) {
+            let (rawHeaders, newBlob) = try await client.getAnisetteData(
+                identifier: identifier,
+                storage: .memory(existingBlob: blob),
+                headers: headers
+            )
+            let anisetteData = try Self.validateAndCreateAnisetteData(from: rawHeaders)
+            if case .remote(let serverURL) = resolvedMode {
+                self.remoteCache = RemoteAnisetteCacheEntry(
+                    serverURL: serverURL,
+                    identifier: identifier,
+                    data: anisetteData,
+                    newAdiBlob: newBlob,
+                    timestamp: Date()
+                )
+            }
+            return (anisetteData, newBlob)
+        }
+        do {
+            return try await attempt(existingAdiBlob)
+        } catch {
+            let message = (error.localizedDescription + " " + String(describing: error)).lowercased()
+            let needsReprovision = message.contains("-45061")
+                || message.contains("not provisioned")
+                || message.contains("reprovision")
+                || message.contains("(-2)")
+                || message.contains("getheaderserror")
+            guard needsReprovision, existingAdiBlob != nil else { throw error }
+            debugLog("[AnisetteDataManager] Server rejected the saved anisette state; provisioning a fresh identity once.")
+            remoteCache = nil
+            return try await attempt(nil)
+        }
+    }
+
+    private func getClient(for mode: AnisetteMode, clientInfo: String) async throws -> AnisetteClient {
+SWIFT
+
+anisette_provider_before = <<'SWIFT'
+        let provider = SideSign.AnisetteDataManager.shared
+        let existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
+        let identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+        let headers = await AnisetteConfigManager.shared.makeRequestHeaders()
+SWIFT
+
+anisette_provider_after = <<'SWIFT'
+        let provider = SideSign.AnisetteDataManager.shared
+        let existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
+        let identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+        var headers = await AnisetteConfigManager.shared.makeRequestHeaders()
+        // When the user has not set a custom identity, use the Mac identity
+        // the active anisette server reports. This keeps provisioning and
+        // GrandSlam login consistent when the server changes its model.
+        if headers.clientInfo == nil || headers.clientInfo == AppConstants.Anisette.defaultClientInfo,
+           let serverInfo = await fetchServerClientInfo(from: servers[startIndex]) {
+            headers.clientInfo = serverInfo.clientInfo
+            headers.userAgent = serverInfo.userAgent
+        }
+SWIFT
+
+anisette_helper_before = <<'SWIFT'
+        return anisetteData
+    }
+}
+SWIFT
+
+anisette_helper_after = <<'SWIFT'
+        return anisetteData
+    }
+
+    private struct ServerClientInfo: Decodable {
+        let clientInfo: String
+        let userAgent: String
+        enum CodingKeys: String, CodingKey {
+            case clientInfo = "client_info"
+            case userAgent = "user_agent"
+        }
+    }
+
+    private static func fetchServerClientInfo(from server: URL) async -> ServerClientInfo? {
+        let base = server.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: base + "/v3/client_info") else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let info = try? JSONDecoder().decode(ServerClientInfo.self, from: data),
+              !info.clientInfo.isEmpty, !info.userAgent.isEmpty else {
+            return nil
+        }
+        return info
+    }
+}
+SWIFT
+
+patch(SIDESIGN_ANISETTE, 'Server rejected the saved anisette state; provisioning a fresh identity once.',
+      anisette_fetch_before, anisette_fetch_after, 'SideSign anisette fetch helper')
+patch(SIDESIGN_ANISETTE, 'private func fetchWithReprovision',
+      anisette_copycache_before, anisette_copycache_after, 'SideSign anisette reprovision retry')
+patch(SIDESTORE_ANISETTE_PROVIDER, 'fetchServerClientInfo',
+      anisette_provider_before, anisette_provider_after, 'SideStore anisette server client info')
+patch(SIDESTORE_ANISETTE_PROVIDER, 'private static func fetchServerClientInfo',
+      anisette_helper_before, anisette_helper_after, 'SideStore anisette client info helper')
 
 # ------------------------------------------------------ built-in SideStore hooks
 #

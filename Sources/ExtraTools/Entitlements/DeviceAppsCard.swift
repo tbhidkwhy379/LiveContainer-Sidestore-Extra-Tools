@@ -39,7 +39,14 @@ struct DeviceAppsCard: View {
                     ForEach(apps) { app in
                         Toggle(isOn: Binding(
                             get: { chosen.contains(app.id) },
-                            set: { if $0 { chosen.insert(app.id) } else { chosen.remove(app.id) } }
+                            set: { isOn in
+                                if isOn {
+                                    chosen.insert(app.id)
+                                    Task { await enable() }
+                                } else {
+                                    chosen.remove(app.id)
+                                }
+                            }
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(app.name).font(.subheadline.weight(.semibold))
@@ -48,20 +55,11 @@ struct DeviceAppsCard: View {
                                     .foregroundStyle(app.hasMemory ? ExtraToolsTheme.success : .secondary)
                             }
                         }
-                        .disabled(app.hasMemory)
+                        .disabled(app.hasMemory || isBusy)
                     }
 
                     ExtraToolsPrimaryButton(title: "Load installed apps", systemImage: "arrow.clockwise", tint: .purple, isEnabled: Bridge.isAvailable && !isBusy) {
                         Task { await load() }
-                    }
-                    ExtraToolsPrimaryButton(title: "Turn on Increased Memory Limit", systemImage: "memorychip", tint: .green, isEnabled: session.hasActiveSession && !chosen.isEmpty && !isBusy) {
-                        Task { await enable() }
-                    }
-                    if session.isFreeTeam {
-                        Text("Free Apple ID: Increased Memory Limit and App Groups work. Game Center, HealthKit, HomeKit, Multipath and Wi-Fi Info are paid-team only and are stripped clearly.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let status {
                         Text(status)

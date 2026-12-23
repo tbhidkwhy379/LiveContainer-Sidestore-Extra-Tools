@@ -34,7 +34,7 @@ final class LocationBridge: ObservableObject {
         if usable {
             cacheStatus = "DDI cache ready"
         } else if FileManager.default.fileExists(atPath: imageFolder.path) {
-            cacheStatus = "DDI cache incomplete or corrupted — clear or re-download"
+            cacheStatus = "DDI cache incomplete or corrupted — Apply position repairs it"
         } else {
             cacheStatus = "DDI cache not downloaded"
         }
@@ -46,23 +46,31 @@ final class LocationBridge: ObservableObject {
         }
         isBusy = true
         defer { isBusy = false }
-        try await downloadImage(force: false)
-        _ = try await Bridge.run([
-            "op": "location_set",
-            "host": Bridge.thisDevice,
-            "pairing_path": pairing.path,
-            "ddi_dir": imageFolder.path,
-            "latitude": location.latitude,
-            "longitude": location.longitude,
-        ])
-        applied = location.text
+        // Keep the app and the simulated location session alive in background.
+        BackgroundKeepAlive.shared.begin("location")
+        do {
+            try await downloadImage(force: false)
+            _ = try await Bridge.run([
+                "op": "location_set",
+                "host": Bridge.thisDevice,
+                "pairing_path": pairing.path,
+                "ddi_dir": imageFolder.path,
+                "latitude": location.latitude,
+                "longitude": location.longitude,
+            ])
+            applied = location.text
+        } catch {
+            BackgroundKeepAlive.shared.end("location")
+            throw error
+        }
     }
 
     func clear() async throws {
         isBusy = true
         defer { isBusy = false }
-        applied = nil
         _ = try await Bridge.run(["op": "location_clear"])
+        BackgroundKeepAlive.shared.end("location")
+        applied = nil
     }
 
     /// Deletes the cached developer disk image. The next Apply position
@@ -70,7 +78,7 @@ final class LocationBridge: ObservableObject {
     func clearDDICache() {
         try? FileManager.default.removeItem(at: imageFolder)
         cacheReady = false
-        cacheStatus = "DDI cache cleared. Apply position will download it again."
+        cacheStatus = "DDI cache cleared. Apply position downloads it again."
     }
 
     /// Recovery action: delete the possibly corrupted/mismatched cached DDI
@@ -124,14 +132,14 @@ final class LocationBridge: ObservableObject {
             guard status == 200 else {
                 cacheReady = false
                 cacheStatus = "DDI download failed (\(name), HTTP \(status))"
-                throw BridgeError(message: "Could not download the developer disk image (\(name), HTTP \(status)). Check the network and tap Clear / Re-download DDI cache.")
+                throw BridgeError(message: "Could not download the developer disk image (\(name), HTTP \(status)). Check the network and tap Apply position again.")
             }
             try fileManager.moveItem(at: file, to: target)
         }
         cacheReady = Self.imageFiles.allSatisfy { isUsable(imageFolder.appendingPathComponent($0), name: $0) }
-        cacheStatus = cacheReady ? "DDI cache ready" : "DDI cache is incomplete or corrupted — clear or re-download"
+        cacheStatus = cacheReady ? "DDI cache ready" : "DDI cache is incomplete or corrupted — Apply position repairs it"
         if !cacheReady {
-            throw BridgeError(message: "The downloaded developer disk image cache is incomplete or corrupted. Tap Clear / Re-download DDI cache and try again.")
+            throw BridgeError(message: "The downloaded developer disk image cache is incomplete or corrupted. Tap Apply position and try again.")
         }
     }
 }

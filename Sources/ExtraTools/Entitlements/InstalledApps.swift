@@ -111,6 +111,12 @@ enum EntitlementsStore {
     /// `Application Support/SideStore` fallback SideStore uses.
     static var sideStoreSharedDirectory: URL? {
         let fileManager = FileManager.default
+        // Use the same group the host was actually granted (it can carry a
+        // team-ID suffix on a free Apple ID), then the plain App Group name.
+        if let group = LCSharedUtils.appGroupID(), !group.isEmpty,
+           let container = fileManager.containerURL(forSecurityApplicationGroupIdentifier: group) {
+            return container
+        }
         if let group = fileManager.containerURL(forSecurityApplicationGroupIdentifier: "group.com.SideStore.SideStore") {
             return group
         }
@@ -139,8 +145,7 @@ enum EntitlementsStore {
     /// Writes the chosen keys for each app. The file name is the bundle ID, so
     /// the file can be given to a signing tool without a rename. It also copies
     /// the custom entitlements into SideStore's per-app folder when available,
-    /// so SideStore's next refresh applies them. Unsupported free-account keys
-    /// are stripped and reported.
+    /// so SideStore's next refresh applies them. Nothing is stripped on save.
     @discardableResult
     static func save(
         keys: Set<String>,
@@ -197,11 +202,16 @@ enum EntitlementsStore {
 enum EntitlementFileError: LocalizedError {
     case nothingSelected
     case noApps
+    case noSupportedCapabilities(freeTeam: Bool)
 
     var errorDescription: String? {
         switch self {
         case .nothingSelected: return "Turn on at least one capability first."
         case .noApps: return "Select at least one standalone app installed on this iPhone."
+        case .noSupportedCapabilities(let freeTeam):
+            return freeTeam
+                ? "None of the selected capabilities work with a free Apple ID. Nothing was saved."
+                : "None of the selected capabilities can be saved. Nothing was saved."
         }
     }
 }

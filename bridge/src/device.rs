@@ -88,9 +88,19 @@ pub async fn pair_host(request: &Value, events: Events) -> Result<Value> {
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.map_err(fail("listen"))?;
     let port = listener.local_addr().map_err(fail("listen"))?.port();
 
-    let mut pairing = RpPairingFile::generate(name);
-    let info = PairableHostInfo::generate(name, "Mac17,7");
+    // Give every pairing attempt its own identity. The same name or serial
+    // would collide with siboot or an older paired host entry in Settings ›
+    // Privacy & Security › Developer Mode › Paired Devices.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let unique = format!("{name} {}{}", std::process::id(), stamp as u32);
+    let mut pairing = RpPairingFile::generate(unique.as_str());
+    let mut info = PairableHostInfo::generate(unique.as_str(), "Mac17,7");
     let identifier = pairing.identifier().to_string();
+    info.identifier = identifier.clone();
+    info.udid = format!("{:012X}{:08X}", stamp as u64, (stamp >> 64) as u32);
     let records: Vec<Value> = info
         .mdns_txt_records(&identifier)
         .into_iter()
@@ -231,7 +241,7 @@ fn mount_failure(error: &idevice::IdeviceError, developer_mode: Option<bool>) ->
             "Developer Mode is not enabled. Turn it on in Settings → Privacy & Security → Developer Mode, then restart the iPhone if iOS asks.".to_string(),
         ),
         idevice::IdeviceError::ImageNotMounted => parts.push(
-            "No personalized developer disk image is mounted. Tap Clear / Re-download DDI cache in Location, then try again.".to_string(),
+            "No personalized developer disk image is mounted. Keep Extra Tools open and tap Apply position again. If it still fails, reset the tunnel and re-pair the iPhone.".to_string(),
         ),
         _ => {}
     }
@@ -243,7 +253,7 @@ fn mount_failure(error: &idevice::IdeviceError, developer_mode: Option<bool>) ->
         None => {}
     }
     parts.push(
-        "Keep the iPhone unlocked, verify Developer Mode in Settings → Privacy & Security → Developer Mode, then tap Clear / Re-download DDI cache in Extra Tools → Location and try again.".to_string(),
+        "Keep the iPhone unlocked, verify Developer Mode in Settings → Privacy & Security → Developer Mode, then tap Apply position again. If it still fails, reset the tunnel and re-pair the iPhone.".to_string(),
     );
     parts.join(" ")
 }
@@ -300,7 +310,7 @@ async fn mount_developer_image(tunnel: &mut Tunnel, ddi_dir: &Path) -> Result<()
         std::fs::read(ddi_dir.join(name)).map_err(|error| {
             format!(
                 "developer disk image cache is missing or unreadable ({name}): {error}. \
-                 Tap Clear / Re-download DDI cache in Location and try again."
+                 Delete Extra Tools' cache (Settings) or reinstall the app, then tap Apply position again."
             )
         })
     };

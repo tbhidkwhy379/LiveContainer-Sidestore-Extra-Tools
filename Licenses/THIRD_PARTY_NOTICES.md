@@ -117,19 +117,19 @@ keychain code in that folder were written for this repository.
   never iCloud-synced). The raw password is never stored. The token is restored
   at launch; Sign Out / Forget Account removes it. The Side by Side account
   (`theirs`) stays in memory only.
-- Entitlements include LiveContainer itself (`com.kdt.livecontainer`). Free Apple
-  ID rules follow SideSign: App Groups (`group.<bundleID>.<teamID>`), Inter-App
-  Audio, get-task-allow, Increased Memory Limit, Increased Debugging Memory Limit
-  and Extended Virtual Addressing are free-supported; Game Center, HealthKit,
-  HomeKit, Multipath and Wi-Fi Info are marked paid-team only and stripped with a
-  clear result. SideStore custom entitlement files are written into the matching
-  SideStore `Apps/<resignedBundleID>/Entitlements/` folder when present.
+- Entitlements include LiveContainer itself (`com.kdt.livecontainer`). Every
+  entitlement can be selected on any Apple ID; Extra Tools attempts all selected
+  keys (including Game Center, HealthKit, HomeKit, Multipath and Wi-Fi Info) and
+  reports only what Apple rejects. App Groups use `group.<bundleID>.<teamID>`.
+  SideStore custom entitlement files are written into the matching SideStore
+  `Apps/<resignedBundleID>/Entitlements/` folder when present.
 - Side by Side saves the peer pairing, chosen `.ipa`, installed bundle ID and
   Same-Wi-Fi refresh preference in `Application Support/ExtraTools/SideBySide`.
-  It is removed only by the explicit "Done: remove their account and files".
+  It stays for later refreshes; Reset / Unpair removes the saved pairing.
 - Location downloads Apple's personalized DDI into the app cache, validates it,
-  checks for an already-mounted image before mounting, and offers Clear /
-  Re-download DDI cache recovery.
+  checks for an already-mounted image before mounting, and repairs a corrupt
+  cache on the next Apply. Location updates every 7 seconds keep the app alive
+  in the background with `UIBackgroundModes: location`.
 - `Loopback.conf` is bundled in the app and exported to WireGuard through the
   share sheet.
 

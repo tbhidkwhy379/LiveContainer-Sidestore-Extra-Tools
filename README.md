@@ -28,9 +28,9 @@ Header: **Function Menu**. Four functions, nothing else.
 | Function | What it does |
 |---|---|
 | **Side by Side** | Sets up someone else's iPhone from yours. Sign with **your saved Apple ID** (default) or their temporary Apple ID, pair their phone by PIN, then sign and install an `.ipa` on theirs with the pairing file, SideStore certificate and anisette server handed over. The peer pairing and chosen `.ipa` are saved for later refreshes. |
-| **Pairing** | One persistent pairing file for the host, SideStore and all Extra Tools actions. Creates one for this iPhone (iOS 27), or imports, validates, copies, shares and keeps one. Only the explicit **Reset / Unpair** button with confirmation removes it. |
-| **Entitlements** | Lists the apps installed directly on this iPhone, **including LiveContainer itself (`com.kdt.livecontainer`)**, and turns on **Increased Memory Limit** for their App IDs. Supports App Groups with the team ID (`group.<bundleID>.<teamID>`), Inter-App Audio and the other free-account keys; paid-only keys are clearly marked and stripped on free Apple IDs. Saves `.entitlements` files, syncs SideStore custom entitlement files, and applies supported App ID capabilities. Apps running inside LiveContainer are not listed. |
-| **Location** | Map, pin, coordinates, presets and GPX export. **Apply** and **Clear** simulate the position through developer services. Checks whether the personalized DDI is already mounted before remounting, reports the real device error code, and offers Clear / Re-download DDI cache recovery. |
+| **Pairing** | One persistent pairing file for the host, SideStore and all Extra Tools actions. Creates one for this iPhone (iOS 27) with a unique pairing identity, or imports, validates, copies, shares and keeps one. **Copy** sits beside the 6-digit PIN, and **Enable Developer Mode** opens Settings or shows guidance. Only the explicit **Reset / Unpair** button with confirmation removes it. |
+| **Entitlements** | Lists the apps installed directly on this iPhone, **including LiveContainer itself (`com.kdt.livecontainer`)**, and turns on **Increased Memory Limit** for their App IDs. App Groups use the team ID (`group.<bundleID>.<teamID>`). Every entitlement (Game Center, HealthKit, HomeKit, Multipath, Wi-Fi Info and others) can be selected on any Apple ID; Extra Tools attempts all selected keys and reports only what Apple rejects. Saves `.entitlements` files, syncs SideStore custom entitlement files, and applies App ID capabilities. Apps running inside LiveContainer are not listed. |
+| **Location** | Map, pin, coordinates, presets and GPX export. **Apply** and **Clear** simulate the position through developer services. Checks whether the personalized DDI is already mounted before remounting, reports the real device error code, and keeps the app alive in the background with location updates while a simulated session is open. |
 
 Settings (gear): the tunnel choice, anisette server, `Loopback.conf` export,
 pairing location, repository link and licences.
@@ -66,9 +66,12 @@ and widget entitlements, in `Info.plist` `ALTAppGroups` and in the SideStore
 hook.
 
 The runtime lookup reads `ALTAppGroups`, the embedded provisioning profile and
-the process entitlements first. It also tries the team-suffixed form, because
-some signers add a team ID. CI reads the packaged entitlements with `codesign`
-and fails if the host and widget values differ or are missing.
+the process entitlements first. In an extension it also checks the parent app
+bundle for those values. It tries the team-suffixed form, because some signers
+add a team ID. If no usable App Group exists at runtime, the Launch App and
+Share extensions fall back to `UserDefaults.standard` instead of throwing the
+Shortcuts "no app group was found" error. CI reads the packaged entitlements
+with `codesign` and fails if the host and widget values differ or are missing.
 
 If a signer grants no App Group, SideStore logs a warning and uses a private
 folder in the host sandbox (`Library/Application Support/SideStore`). It still
@@ -103,12 +106,17 @@ The networked parts live in `bridge/`, a small Rust library on
    turn it off so they type their own Apple ID on your phone.
 2. Tap *Start pairing*. On their phone (iOS 27, Developer Mode on) they pick
    "Extra Tools (Side by Side)" under Privacy & Security › Developer Mode and
-   type the PIN. For iOS 17.4–26, import a remote pairing file made on a computer
-   and enter their IP address. The pairing and chosen `.ipa` are saved in
-   Application Support for later refreshes.
+   type the PIN. Every pairing uses a unique identity, so it does not collide
+   with siboot or an older paired host. **Copy** copies the PIN with one tap;
+   **Enable Developer Mode** opens Settings or shows guidance. For iOS 17.4–26,
+   import a remote pairing file made on a computer and enter their IP address.
+   The pairing and chosen `.ipa` are saved in Application Support for later
+   refreshes.
 3. Download the latest release or pick an `.ipa`.
-4. Install. It is signed and installed on their phone. Free-account limits are
-   reported in the result instead of failing the signature.
+4. Install. It is signed and installed on their phone. Every selected
+   entitlement is attempted; if Apple rejects the signature or a key, the
+   message names what Apple refused. Sideloading on other devices stays; the
+   old red "Done: remove their account and files" button was removed.
 5. Turn on **Refresh this app when I refresh mine (same Wi-Fi)**. After the
    first install, **Refresh my apps + Side by Side app** starts SideStore's own
    refresh on this iPhone, finds the saved paired peer on the LAN, and refreshes
@@ -124,17 +132,30 @@ removes or replaces it. SideStore's stale `isPairingReset` flag is ignored when 
 saved file exists. Only **Reset / Unpair** with confirmation removes the files.
 
 **Increased Memory Limit** is a capability on the App ID. After turning it on,
-refresh the app in SideStore so it is signed with the new profile. Free Apple IDs
-support App Groups, Inter-App Audio, get-task-allow, Increased Memory Limit,
-Increased Debugging Memory Limit and Extended Virtual Addressing. Game Center,
-HealthKit, HomeKit, Multipath Networking and Wi-Fi Info need a paid team and are
-disabled/stripped with a clear message on free accounts.
+refresh the app in SideStore so it is signed with the new profile. Entitlements
+are not locked or stripped by Extra Tools: Game Center, HealthKit, HomeKit,
+Multipath Networking, Wi-Fi Info and the other keys can be toggled and attempted
+on a free Apple ID account. Apple's provisioning server decides; Extra Tools
+reports the individual key when Apple rejects it.
 
 **Location DDI recovery.** Before mounting, Extra Tools checks for an already
 mounted personalized DDI and queries Developer Mode. A mount rejection shows the
 underlying device error code plus reminders to keep the iPhone unlocked and check
-Developer Mode. **Clear / Re-download DDI cache** replaces a corrupted or
-mismatched cached developer disk image.
+Developer Mode. A corrupt cached disk image is replaced automatically on the
+next Apply position.
+
+**Background keep-alive.** While pairing, Side by Side install/refresh or a
+simulated location session runs, Extra Tools requests location updates every
+7 seconds, renews a background task and keeps the idle timer disabled. Location
+keeps the session alive in the background until you tap Clear simulated position.
+`UIBackgroundModes` includes `location` and the location permission strings name
+Extra Tools.
+
+**Anisette.** Extra Tools and the built-in SideStore use the emulated Mac
+identity that the active anisette server reports (`/v3/client_info`). If the
+server's identity changes, saved anisette state is dropped and provisioned
+again, which avoids Apple `-29004`. SideStore also retries once with a fresh
+identity when a server answers `-45061` / `-2` for a stale saved state.
 
 ---
 

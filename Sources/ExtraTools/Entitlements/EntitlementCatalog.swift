@@ -9,12 +9,9 @@
 //  entitlement key. Extra Tools writes the chosen set as an `.entitlements`
 //  property list that can be applied when the app is signed again.
 //
-//  Free Apple ID rules follow SideSign:
-//    - App Groups, Inter-App Audio, get-task-allow, Increased Memory Limit,
-//      Increased Debugging Memory Limit and Extended Virtual Addressing are in
-//      the free entitlement set.
-//    - Game Center, HealthKit, HomeKit, Multipath and Wi-Fi Info need a paid
-//      developer team and are stripped for a free account with a clear result.
+//  Every entitlement can be selected and attempted, like siboot. Apple's
+//  provisioning server decides what the signed-in account supports; Extra
+//  Tools reports only the keys Apple refuses.
 //  App Groups are written with the team ID: group.<bundleID>.<teamID>.
 //
 
@@ -36,7 +33,7 @@ struct EntitlementCapability: Identifiable, Hashable {
     var id: String { key }
 
     var availabilityLabel: String {
-        needsPaidTeam ? "paid team only" : "free Apple ID"
+        needsPaidTeam ? "attempted" : "free Apple ID"
     }
 }
 
@@ -159,8 +156,9 @@ enum EntitlementCatalog {
         return "group.\(bundleID)"
     }
 
-    /// Builds an `.entitlements` property list from the chosen keys. Keys that
-    /// need a paid team are stripped when `freeTeam` is true.
+    /// Builds an `.entitlements` property list from the chosen keys. Every
+    /// chosen key is attempted; Apple's provisioning server decides whether the
+    /// signed-in account supports it. Nothing is stripped up front.
     static func plistData(
         for keys: Set<String>,
         bundleID: String = "",
@@ -169,14 +167,11 @@ enum EntitlementCatalog {
     ) throws -> EntitlementPlist {
         var dictionary: [String: Any] = [:]
         var applied: [String] = []
-        var stripped: [String] = []
+        let stripped: [String] = []
+        _ = freeTeam
 
         for key in keys.sorted() {
             guard let capability = capability(forKey: key) else { continue }
-            if freeTeam && capability.needsPaidTeam {
-                stripped.append(key)
-                continue
-            }
             switch capability.valueKind {
             case .appGroups:
                 let target = bundleID.isEmpty ? "com.example.app" : bundleID

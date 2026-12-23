@@ -179,11 +179,6 @@ struct SideBySideView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Button("Done: remove their account and files", role: .destructive) {
-                    Task { await model.reset() }
-                }
-                .font(.subheadline)
-                .disabled(model.isWorking || host.isWaiting)
             }
         }
     }

@@ -64,7 +64,12 @@ final class AppleSession: ObservableObject {
     func restoreIfNeeded() async {
         guard slot == "mine", !didAttemptRestore else { return }
         didAttemptRestore = true
-        guard Bridge.isAvailable else { return }
+        guard Bridge.isAvailable else {
+            // Do not leave the card on the "Restoring…" spinner forever.
+            savedEmail = nil
+            error = "This build does not contain ExtraToolsBridge.dylib, so the saved Apple account cannot be restored."
+            return
+        }
         guard let saved = AppleSessionKeychain.load() else { return }
 
         isRestoring = true

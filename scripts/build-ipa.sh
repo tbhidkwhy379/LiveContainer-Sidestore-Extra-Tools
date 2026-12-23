@@ -171,6 +171,20 @@ LAN_NOTE="Pairs with a nearby iPhone to install apps on it, and reaches this iPh
 
 echo "    app group: ALTAppGroups names group.com.SideStore.SideStore"
 
+# Extra Tools keeps the app alive in the background with location updates while
+# pairing, refreshing and simulating a location. Make sure the background mode
+# and the location permission strings name Extra Tools.
+LOCATION_NOTE="Extra Tools uses location updates to keep the app alive in the background during pairing, refreshes and simulated location sessions."
+for key in NSLocationWhenInUseUsageDescription NSLocationAlwaysAndWhenInUseUsageDescription NSLocationUsageDescription; do
+  /usr/libexec/PlistBuddy -c "Add :$key string $LOCATION_NOTE" "$PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :$key $LOCATION_NOTE" "$PLIST"
+done
+if ! /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST" 2>/dev/null | grep -q "location"; then
+  /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string location" "$PLIST" 2>/dev/null || true
+fi
+echo "    background mode: location, with location permission strings"
+
 echo "    Build the Extra Tools bridge (Rust)"
 bash "$ROOT/scripts/build-bridge.sh" "$APP"
 

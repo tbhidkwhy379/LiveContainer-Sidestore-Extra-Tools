@@ -52,6 +52,7 @@ final class PairingHost: ObservableObject {
         // Gives time to switch to Settings when pairing this same iPhone.
         let grace = BackgroundGrace()
         grace.begin()
+        BackgroundKeepAlive.shared.begin("pairing")
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
         defer {
             service?.stop()
@@ -59,6 +60,7 @@ final class PairingHost: ObservableObject {
             pin = nil
             isWaiting = false
             port = 0
+            BackgroundKeepAlive.shared.end("pairing")
             grace.end()
         }
 
@@ -122,7 +124,16 @@ struct PairingHostStatus: View {
         if host.isWaiting {
             VStack(alignment: .leading, spacing: 8) {
                 if let pin = host.pin {
-                    Text(pin).font(.largeTitle.weight(.bold).monospacedDigit())
+                    HStack(spacing: 12) {
+                        Text(pin).font(.largeTitle.weight(.bold).monospacedDigit())
+                        Button {
+                            UIPasteboard.general.string = pin
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Copy pairing code")
+                    }
                     Text("Type this code on the iPhone being paired.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -142,6 +153,7 @@ struct SelfPairingCard: View {
     @ObservedObject var controller: PairingController
     @StateObject private var host = PairingHost()
     @State private var status: String?
+    @State private var showsDeveloperModeHelp = false
 
     var body: some View {
         ExtraToolsCard {
@@ -160,10 +172,33 @@ struct SelfPairingCard: View {
                 ) {
                     Task { await pair() }
                 }
+                ExtraToolsPrimaryButton(
+                    title: "Enable Developer Mode",
+                    systemImage: "gearshape.2",
+                    tint: .orange
+                ) {
+                    showsDeveloperModeHelp = true
+                }
                 if let status {
                     Text(status).font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }
+        .alert("Enable Developer Mode", isPresented: $showsDeveloperModeHelp) {
+            Button("Open Settings") {
+                openDeveloperModeSettings()
+            }
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Open Settings › Privacy & Security › Developer Mode and turn it on. Restart the iPhone if iOS asks. Then come back and tap Pair this iPhone. iOS may show a confirmation prompt on the iPhone before pairing.")
+        }
+    }
+
+    private func openDeveloperModeSettings() {
+        if let url = URL(string: "App-Prefs:root=Privacy&path=DEVELOPER") {
+            UIApplication.shared.open(url)
+        } else if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
         }
     }
 

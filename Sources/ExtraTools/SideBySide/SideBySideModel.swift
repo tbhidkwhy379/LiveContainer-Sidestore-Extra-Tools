@@ -10,7 +10,8 @@
 //
 //  The peer pairing, the selected IPA and the refresh preference are saved in
 //  Application Support so a later refresh can reuse them without pairing again.
-//  Only the explicit "Done: remove their account and files" action removes them.
+//  Reset / Unpair in Pairing removes the saved pairing; Side by Side keeps the
+//  peer pairing and IPA for later refreshes.
 //
 
 import Darwin
@@ -134,9 +135,11 @@ final class SideBySideModel: ObservableObject {
         stage = "Starting"
         progress = 0
         UIApplication.shared.isIdleTimerDisabled = true
+        BackgroundKeepAlive.shared.begin("sideBySide")
         defer {
             stage = nil
             UIApplication.shared.isIdleTimerDisabled = false
+            BackgroundKeepAlive.shared.end("sideBySide")
         }
         do {
             let result = try await Bridge.run([
@@ -162,7 +165,7 @@ final class SideBySideModel: ObservableObject {
             if let unsupported = (info?["entitlement_report"] as? [String: Any])?["unsupported"] as? [[String: Any]],
                !unsupported.isEmpty {
                 let keys = unsupported.compactMap { $0["key"] as? String }.joined(separator: ", ")
-                lines.append("Free Apple ID limits: stripped \(keys).")
+                lines.append("Apple rejected: \(keys).")
             }
             if refreshWithMine {
                 lines.append("Refresh this app when I refresh mine (same Wi-Fi) is on. Use “Refresh my apps + Side by Side app” to refresh both phones.")
@@ -182,13 +185,8 @@ final class SideBySideModel: ObservableObject {
             return
         }
         message = nil
-        var mineError: String?
-        if !refreshWithMine {
-            mineError = nil
-        } else {
-            mineError = triggerMineRefresh()
-        }
-
+        // Check that both phones can be refreshed before starting SideStore's
+        // own refresh on this iPhone.
         guard refreshWithMine else {
             message = "Turn on “Refresh this app when I refresh mine (same Wi-Fi)” first."
             return
@@ -208,12 +206,15 @@ final class SideBySideModel: ObservableObject {
             return
         }
 
+        let mineError = triggerMineRefresh()
         stage = "Looking for \(peer.name) on Wi-Fi"
         progress = 0
         UIApplication.shared.isIdleTimerDisabled = true
+        BackgroundKeepAlive.shared.begin("sideBySide")
         defer {
             stage = nil
             UIApplication.shared.isIdleTimerDisabled = false
+            BackgroundKeepAlive.shared.end("sideBySide")
         }
 
         let reachable = await Self.probe(host: peer.host, port: 49152)
