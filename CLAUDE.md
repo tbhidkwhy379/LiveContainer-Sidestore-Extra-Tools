@@ -30,7 +30,7 @@ Licenses/           upstream licences and the modification list
 | Script | Does |
 |---|---|
 | `fetch-sources.sh` | Shallow-fetches both upstreams at the pins |
-| `build-ipa.sh` | Entry point: runs everything below, archives, checks, zips |
+| `build-ipa.sh` | Entry point: runs integration first (it patches both upstreams), then builds SideStore, archives, checks, zips |
 | `build-sidestore.sh` | Builds SideStore unsigned |
 | `embed-sidestore.sh` | Converts it to `SideStoreApp.framework` |
 | `integrate-extratools.rb` | Patches upstream, adds Swift files to the Xcode project |
@@ -82,7 +82,8 @@ events (`progress`, `2fa`, `certificates`, `advertise`, `pin`) and returns a
 
 - **Patch markers** must not appear in the unpatched text; the script aborts.
 - **SideStore gets no app group file hook** (`if(!isSideStore)` in upstream), so
-  it needs a granted App Group. The `lc_save:` guard only stops the crash.
+  it needs a granted App Group. The `lc_save:` guard makes saves a logged no-op
+  when no persistent store is loaded; it does not open the database.
 - **No app group fallback** in `+[LCSharedUtils appGroupPath]`: `LCBootstrap.m`
   queries `NSFileManager` directly.
 - **TLS:** the bridge installs rustls's `ring` provider before any HTTP client,

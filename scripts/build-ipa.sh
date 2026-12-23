@@ -37,12 +37,8 @@ echo "==> [1/6] Bundle Loopback.conf and SideStore.conf"
 cp "$ROOT/Configs/Loopback.conf" "$LC/Resources/Loopback.conf"
 cp "$ROOT/Configs/SideStore.conf" "$LC/Resources/SideStore.conf"
 
-# SideStore is built from the pinned source first, so a source error stops the
-# run before the slow host archive.
-echo "==> [2/6] Build the built-in SideStore"
-bash "$ROOT/scripts/build-sidestore.sh"
-
-echo "==> [3/6] Add Extra Tools to the host target"
+# The integration patches both upstream trees, so it runs before either build.
+echo "==> [2/6] Add Extra Tools to the host target and patch SideStore"
 gem install xcodeproj --no-document
 
 # Keep the output of the project edit. On failure, the last lines go into the
@@ -58,6 +54,11 @@ else
   tail -n 8 "$INTEGRATE_LOG" | annotate integrate-extratools
   exit "$INTEGRATE_STATUS"
 fi
+
+# SideStore is built from the pinned source before the slow host archive, so a
+# source error stops the run early.
+echo "==> [3/6] Build the built-in SideStore"
+bash "$ROOT/scripts/build-sidestore.sh"
 
 echo "==> [4/6] Archive unsigned"
 LOG="$BUILD/xcodebuild.log"

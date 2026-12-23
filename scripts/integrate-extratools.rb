@@ -69,6 +69,7 @@ ExtraToolsXcodeprojCompatibility.apply!
 
 root = File.expand_path('..', __dir__)
 lc   = File.join(root, 'Sources/LiveContainer/Upstream')
+ss   = File.join(root, 'Sources/SideStore/Upstream')
 ext  = File.join(root, 'Sources/ExtraTools')
 proj = File.join(lc, 'LiveContainer.xcodeproj')
 
@@ -207,7 +208,7 @@ patch(GUEST_FS_HOOK, 'const char *lcHome = getenv',
 # (`if(!isSideStore)` in LCBootstrap.m). Without a granted app group, SideStore
 # refuses to open its database, and a later save raises an NSException that
 # Swift's `try` cannot catch: "no persistent stores ... cannot perform a save".
-# The guard turns that one case into an ordinary error.
+# The guard turns that save into a logged no-op until the store loads again.
 
 SIDESTORE_HOOKS = File.join(lc, 'SideStoreSupport/SideStoreHooks.m')
 
@@ -221,16 +222,20 @@ save_guard_after = <<'OBJ'
 @implementation NSManagedObjectContext(SideStoreHooks)
 
 - (BOOL)lc_save:(NSError **)error {
-    // Only a root context with changes writes to the store, and only that raises.
-    NSPersistentStoreCoordinator *coordinator = self.parentContext ? nil : self.persistentStoreCoordinator;
-    if (coordinator && coordinator.persistentStores.count == 0 && self.hasChanges) {
-        NSLog(@"[SideStoreSupport] Save skipped: the database never opened.");
-        if (error) {
-            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPersistentStoreOpenError userInfo:@{
-                NSLocalizedDescriptionKey: @"SideStore's database is not open, so nothing was saved. Sign this app again with a signer that grants an App Group.",
-            }];
-        }
-        return NO;
+    // A context with no persistent store raises an NSPersistentStoreCoordinator
+    // exception from save:, even when it has no changes. A child context
+    // inherits its coordinator from its parent, so check the whole chain.
+    NSPersistentStoreCoordinator *coordinator = self.persistentStoreCoordinator;
+    NSManagedObjectContext *context = self;
+    while (!coordinator && context.parentContext) {
+        context = context.parentContext;
+        coordinator = context.persistentStoreCoordinator;
+    }
+    if (coordinator == nil || coordinator.persistentStores.count == 0) {
+        NSLog(@"[SideStoreSupport] Save skipped: SideStore's database has no persistent store.");
+        // Treat the save as a no-op. Nothing can be written until the App Group
+        // container becomes reachable and the store loads again.
+        return YES;
     }
     return [self lc_save:error];
 }
@@ -248,6 +253,17 @@ install_after = <<'OBJ'
     swizzleClassMethod(NSBundle.class, @selector(baseAltStoreAppGroupID), @selector(hook_baseAltStoreAppGroupID));
     swizzle(NSManagedObjectContext.class, @selector(save:), @selector(lc_save:));
 
+    // SideStore opens on its News tab, so put the way back on every tab's
+    // navigation bar, not only on My Apps.
+    Class tabBarClass = NSClassFromString(@"SideStore.TabBarController") ?: NSClassFromString(@"_TtC9SideStore16TabBarController");
+    if (tabBarClass) {
+        Method tabViewDidLoad = class_getInstanceMethod(tabBarClass, @selector(viewDidLoad));
+        if (tabViewDidLoad) {
+            SideStoreTabBarController_orig_viewDidLoad = (void (*)(UITabBarController *, SEL))method_getImplementation(tabViewDidLoad);
+            method_setImplementation(tabViewDidLoad, (IMP)SideStoreTabBarController_hook_viewDidLoad);
+        }
+    }
+
     // Side by Side leaves the anisette server it signed in with.
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification
                                                     object:nil
@@ -264,8 +280,194 @@ install_after = <<'OBJ'
     }];
 OBJ
 
+return_button_before = <<'OBJ'
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wundeclared-selector"
+void (*SideStoreMyAppsViewController_orig_viewDidload)(UICollectionViewController* self, SEL cmd) = nil;
+OBJ
+
+return_button_after = <<'OBJ'
+@interface SSReturnToLiveContainerTarget : NSObject
+- (void)returnTapped:(id)sender;
+@end
+
+@implementation SSReturnToLiveContainerTarget
+- (void)returnTapped:(id)sender {
+    [LCSharedUtils launchToGuestAppWithClassicMode:0];
+}
+@end
+
+static UIBarButtonItem *SSReturnToLiveContainerItem(void) {
+    static SSReturnToLiveContainerTarget *target = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        target = [SSReturnToLiveContainerTarget new];
+    });
+    return [[UIBarButtonItem alloc] initWithTitle:@"Return to LiveContainer"
+                                            style:UIBarButtonItemStyleDone
+                                           target:target
+                                           action:@selector(returnTapped:)];
+}
+
+static void SSInstallReturnButton(UIViewController *controller) {
+    if (!controller) return;
+    UINavigationItem *item = controller.navigationItem;
+    if ([item.rightBarButtonItem.title isEqualToString:@"Return to LiveContainer"]) {
+        return;
+    }
+    item.rightBarButtonItem = SSReturnToLiveContainerItem();
+}
+
+static void (*SideStoreTabBarController_orig_viewDidLoad)(UITabBarController *self, SEL cmd) = nil;
+static void SideStoreTabBarController_hook_viewDidLoad(UITabBarController *self, SEL cmd) {
+    if (!SideStoreTabBarController_orig_viewDidLoad) return;
+    SideStoreTabBarController_orig_viewDidLoad(self, cmd);
+    for (UIViewController *controller in self.viewControllers) {
+        if ([controller isKindOfClass:UINavigationController.class]) {
+            UINavigationController *nav = (UINavigationController *)controller;
+            SSInstallReturnButton(nav.viewControllers.firstObject ?: nav.topViewController);
+        } else {
+            SSInstallReturnButton(controller);
+        }
+    }
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wundeclared-selector"
+void (*SideStoreMyAppsViewController_orig_viewDidload)(UICollectionViewController* self, SEL cmd) = nil;
+OBJ
+
+my_apps_before = <<'OBJ'
+void SideStoreMyAppsViewController_hook_viewDidload(UICollectionViewController* self, SEL cmd) {
+    if(!SideStoreMyAppsViewController_orig_viewDidload) return;
+    SideStoreMyAppsViewController_orig_viewDidload(self, cmd);
+    
+    UIImage *escapeImage = [UIImage systemImageNamed:@"escape"];
+    UIBarButtonItem *escapeItem = [[UIBarButtonItem alloc] initWithImage:escapeImage
+                                                                   style:UIBarButtonItemStylePlain
+                                                                  target:self
+                                                                  action:@selector(escapeButtonTapped:)];
+        
+    NSMutableArray* oldToolBarItems = [self.navigationItem.leftBarButtonItems mutableCopy];
+    [oldToolBarItems addObject:escapeItem];
+    self.navigationItem.leftBarButtonItems = oldToolBarItems;
+}
+
+void SideStoreMyAppsViewController_hook_escapeButtonTapped(UICollectionViewController* self, SEL cmd, id target) {
+    [LCSharedUtils launchToGuestAppWithClassicMode:0];
+}
+OBJ
+
+my_apps_after = <<'OBJ'
+void SideStoreMyAppsViewController_hook_viewDidload(UICollectionViewController* self, SEL cmd) {
+    if(!SideStoreMyAppsViewController_orig_viewDidload) return;
+    SideStoreMyAppsViewController_orig_viewDidload(self, cmd);
+    SSInstallReturnButton(self);
+}
+
+void SideStoreMyAppsViewController_hook_escapeButtonTapped(UICollectionViewController* self, SEL cmd, id target) {
+    [LCSharedUtils launchToGuestAppWithClassicMode:0];
+}
+OBJ
+
 patch(SIDESTORE_HOOKS, 'lc_save:(NSError', save_guard_before, save_guard_after, 'SideStore save guard')
+patch(SIDESTORE_HOOKS, 'SSReturnToLiveContainerTarget', return_button_before, return_button_after, 'SideStore return button helpers')
+patch(SIDESTORE_HOOKS, 'SSInstallReturnButton(self)', my_apps_before, my_apps_after, 'SideStore My Apps return button')
 patch(SIDESTORE_HOOKS, 'ExtraToolsHandoff.plist', install_before, install_after, 'SideStore hook installation')
+
+# ------------------------------------------- SideStore database retry safety
+#
+# The App Group alert is thrown before a store loads. A manual Retry after the
+# automatic attempts must still run, and a successful retry must attach the
+# view context to the coordinator again. The lc_save: guard above keeps any
+# background save a safe no-op until that happens.
+
+DATABASE_CONTAINER = File.join(ss, 'AltStore/Core/Model/DatabaseManager/PersistentContainer.swift')
+LAUNCH_VIEW = File.join(ss, 'AltStore/LaunchViewController.swift')
+
+view_attach_before = <<'SWIFT'
+                self.configure(self.viewContext, parent: nil)
+                continuation.resume(returning: ())
+SWIFT
+
+view_attach_after = <<'SWIFT'
+                self.configure(self.viewContext, parent: nil)
+                // On a retry after the App Group container became reachable,
+                // re-attach the view context to the coordinator before any
+                // background work saves through it.
+                self.viewContext.persistentStoreCoordinator = self.persistentStoreCoordinator
+                continuation.resume(returning: ())
+SWIFT
+
+retry_before = <<'SWIFT'
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Retry", comment: ""), style: .default) { _ in
+            Task { await retryCallback?() }
+        })
+SWIFT
+
+retry_after = <<'SWIFT'
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Retry", comment: ""), style: .default) { _ in
+            Task { @MainActor in
+                // A manual Retry must always run, even after the automatic
+                // attempts were used up. The save guard keeps background saves
+                // safe until the store is attached again.
+                self.retries = 0
+                await retryCallback?()
+            }
+        })
+SWIFT
+
+patch(DATABASE_CONTAINER, 'self.viewContext.persistentStoreCoordinator = self.persistentStoreCoordinator',
+      view_attach_before, view_attach_after, 'SideStore database retry attach')
+patch(LAUNCH_VIEW, 'self.retries = 0', retry_before, retry_after, 'SideStore database retry')
+
+# ---------------------------------------------- JIT-less certificate import UI
+#
+# Put an instant-fix section in the JIT-less diagnose page and in the Settings
+# JIT-less section. The section source lives in Sources/ExtraTools/JITLess.
+
+JITLESS_DIAG = File.join(lc, 'LiveContainerSwiftUI/Views/Settings/LCJITLessDiagnoseView.swift')
+SETTINGS_VIEW = File.join(lc, 'LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift')
+
+diag_before = <<'SWIFT'
+                Section() {
+                    HStack {
+                        Text("lc.jitlessDiag.certDataFound".loc)
+SWIFT
+
+diag_after = <<'SWIFT'
+                ExtraToolsJITLessCertificateSection {
+                    onAppear()
+                }
+
+                Section() {
+                    HStack {
+                        Text("lc.jitlessDiag.certDataFound".loc)
+SWIFT
+
+settings_before = <<'SWIFT'
+                    } header: {
+                        Text("lc.settings.jitLess".loc)
+                    } footer: {
+                        Text("lc.settings.jitLessDesc".loc)
+                    }
+                }
+SWIFT
+
+settings_after = <<'SWIFT'
+                    } header: {
+                        Text("lc.settings.jitLess".loc)
+                    } footer: {
+                        Text("lc.settings.jitLessDesc".loc)
+                    }
+                }
+                ExtraToolsJITLessCertificateSection {
+                    certificateDataFound = LCSharedUtils.certificatePassword() != nil
+                }
+SWIFT
+
+patch(JITLESS_DIAG, 'ExtraToolsJITLessCertificateSection', diag_before, diag_after, 'JIT-less diagnose certificate fix')
+patch(SETTINGS_VIEW, 'ExtraToolsJITLessCertificateSection', settings_before, settings_after, 'Settings JIT-less certificate fix')
 
 # ----------------------------------------------------------------- project edit
 

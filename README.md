@@ -29,7 +29,7 @@ Header: **Function Menu**. Four functions, nothing else.
 |---|---|
 | **Side by Side** | Sets up someone else's iPhone from yours: they sign in with their Apple ID on your phone, their phone pairs with yours by PIN, then an `.ipa` is signed and installed on theirs with the pairing file, SideStore certificate and anisette server handed over. |
 | **Pairing** | One pairing file for the host and SideStore. Creates one for this iPhone (iOS 27), or imports, validates, copies, shares and removes one. |
-| **Entitlements** | Lists every sideloaded app on the iPhone and turns on **Increased Memory Limit** for their App IDs (free Apple ID works). Also exports `.entitlements` files for apps inside LiveContainer. |
+| **Entitlements** | Lists the standalone sideloaded apps installed directly on the iPhone and turns on **Increased Memory Limit** for their App IDs (free Apple ID works). Also exports `.entitlements` files for those standalone apps. Apps inside LiveContainer are not listed and get no custom entitlements. |
 | **Location** | Map, pin, coordinates, presets and GPX export. **Apply** and **Clear** simulate the position through developer services. |
 
 Settings (gear): the tunnel choice, anisette server, `Loopback.conf` export,
@@ -169,8 +169,9 @@ unofficial-site warning.
 4. **Turn on the tunnel server.** In the built-in SideStore, open Settings and
    turn on **EMProxy (WireGuard) Server**. Turn the WireGuard tunnel on.
 5. **Finish SideStore.** Sign in, open My apps, tap Refresh All.
-6. **Import the certificate into LiveContainer.** Settings › Import Certificate
-   from SideStore.
+6. **Import the certificate into LiveContainer.** Settings › JIT-Less Mode
+   Diagnose › Instant fix: import it from the built-in SideStore, an external
+   SideStore, or `.p12` + `.mobileprovision` files.
 7. **Get the pairing file.** SideStore makes it while it finishes its own setup.
    Then open Extra Tools › Pairing and tap *Refresh*; or import a file you keep
    elsewhere. Tap *Use in SideStore* if the file needs to be copied back.

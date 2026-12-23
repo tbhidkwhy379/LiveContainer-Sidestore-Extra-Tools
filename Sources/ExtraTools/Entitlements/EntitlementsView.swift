@@ -5,11 +5,12 @@
 //  Copyright (C) 2026 the Unified Sideload Host contributors.
 //  Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 //
-//  Pick the sideloaded apps this host contains, turn on the capabilities they
-//  should ask for, and save one `.entitlements` file per app. The UI marks
-//  which keys work with a free Apple ID and which need a paid developer team.
-//  Exporting a file does not sign anything. Increased
-//  Memory Limit is turned on for real by DeviceAppsCard.
+//  Pick the standalone apps installed directly on this iPhone, turn on the
+//  capabilities they should ask for, and save one `.entitlements` file per
+//  app. Apps inside LiveContainer are never listed and get no custom
+//  entitlements. The UI marks which keys work with a free Apple ID and which
+//  need a paid developer team. Exporting a file does not sign anything.
+//  Increased Memory Limit is turned on for real by DeviceAppsCard.
 //
 
 import SwiftUI
@@ -24,12 +25,14 @@ struct EntitlementsView: View {
     @State private var exported: ExtraToolsExportedProfile?
     @State private var unknownKeys: [String] = []
 
-    @State private var hostedApps: [HostedApp] = []
+    @State private var standaloneApps: [StandaloneApp] = []
     @State private var targetApps: Set<String> = []
     @State private var savedText: String?
+    @State private var appsStatus: String?
+    @State private var isLoadingApps = false
 
-    private var chosenApps: [HostedApp] {
-        hostedApps.filter { targetApps.contains($0.bundleID) }
+    private var chosenApps: [StandaloneApp] {
+        standaloneApps.filter { targetApps.contains($0.bundleID) }
     }
 
     var body: some View {
@@ -57,7 +60,7 @@ struct EntitlementsView: View {
         .background(ExtraToolsTheme.page.ignoresSafeArea())
         .navigationTitle("Entitlements")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { reloadApps() }
+        .onAppear { Task { await reloadApps() } }
         .fileImporter(
             isPresented: $showsImporter,
             allowedContentTypes: [.propertyList, .xml, .data, .item],
@@ -93,7 +96,7 @@ struct EntitlementsView: View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Apps inside LiveContainer")
+                    Text("Standalone apps on this iPhone")
                         .font(ExtraToolsTheme.titleFont())
                     Spacer(minLength: 8)
                     ExtraToolsStatusPill(
@@ -103,30 +106,41 @@ struct EntitlementsView: View {
                     )
                 }
 
-                if hostedApps.isEmpty {
-                    Text("No sideloaded app found in this host yet. Install an app in LiveContainer, then tap Refresh.")
+                if standaloneApps.isEmpty {
+                    Text("No standalone sideloaded app found. Apps inside LiveContainer are not listed: they do not get custom entitlements. Install an app directly on the phone with Side by Side or SideStore, then tap Refresh.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    ForEach(hostedApps) { app in
+                    ForEach(standaloneApps) { app in
                         appRow(app)
-                        if app.id != hostedApps.last?.id { Divider() }
+                        if app.id != standaloneApps.last?.id { Divider() }
                     }
                 }
 
+                if let appsStatus {
+                    Text(appsStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 HStack(spacing: 12) {
-                    Button("Refresh") { reloadApps() }
-                        .font(.subheadline)
+                    Button(isLoadingApps ? "Refreshing…" : "Refresh") {
+                        Task { await reloadApps() }
+                    }
+                    .font(.subheadline)
+                    .disabled(isLoadingApps)
                     Spacer(minLength: 0)
-                    Button(targetApps.count == hostedApps.count && !hostedApps.isEmpty ? "Clear selection" : "Select all") {
-                        if targetApps.count == hostedApps.count && !hostedApps.isEmpty {
+                    Button(targetApps.count == standaloneApps.count && !standaloneApps.isEmpty ? "Clear selection" : "Select all") {
+                        if targetApps.count == standaloneApps.count && !standaloneApps.isEmpty {
                             targetApps.removeAll()
                         } else {
-                            targetApps = Set(hostedApps.map(\.bundleID))
+                            targetApps = Set(standaloneApps.map(\.bundleID))
                         }
                     }
                     .font(.subheadline)
+                    .disabled(standaloneApps.isEmpty)
                 }
                 .foregroundStyle(.purple)
                 .buttonStyle(.plain)
@@ -134,7 +148,7 @@ struct EntitlementsView: View {
         }
     }
 
-    private func appRow(_ app: HostedApp) -> some View {
+    private func appRow(_ app: StandaloneApp) -> some View {
         Button {
             if targetApps.contains(app.bundleID) {
                 targetApps.remove(app.bundleID)
@@ -300,7 +314,7 @@ struct EntitlementsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("A sideloaded app keeps its old rights until it is signed again with this file. Extra Tools writes the file and does not sign apps.")
+                Text("A standalone app keeps its old rights until it is signed again with this file. Extra Tools writes the file and does not sign apps. Apps inside LiveContainer are not changed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -313,7 +327,7 @@ struct EntitlementsView: View {
             return "Turn on at least one capability."
         }
         if targetApps.isEmpty {
-            return "Select at least one sideloaded app above."
+            return "Select at least one standalone app above."
         }
         let paid = selected.filter { EntitlementCatalog.capability(forKey: $0)?.needsPaidTeam == true }.count
         let free = selected.count - paid
@@ -361,10 +375,22 @@ struct EntitlementsView: View {
 
     // MARK: - Actions
 
-    private func reloadApps() {
-        hostedApps = HostedAppsCatalog.load()
-        let known = Set(hostedApps.map(\.bundleID))
-        targetApps = targetApps.intersection(known)
+    @MainActor
+    private func reloadApps() async {
+        guard !isLoadingApps else { return }
+        isLoadingApps = true
+        defer { isLoadingApps = false }
+        do {
+            let apps = try await StandaloneAppsCatalog.load()
+            standaloneApps = apps
+            let known = Set(apps.map(\.bundleID))
+            targetApps = targetApps.intersection(known)
+            appsStatus = apps.isEmpty ? "No standalone sideloaded app found on this iPhone." : nil
+        } catch {
+            standaloneApps = []
+            targetApps = []
+            appsStatus = error.localizedDescription
+        }
     }
 
     private func importFile(_ url: URL) {

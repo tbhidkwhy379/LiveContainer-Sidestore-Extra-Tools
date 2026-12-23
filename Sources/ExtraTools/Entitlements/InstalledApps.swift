@@ -5,76 +5,58 @@
 //  Copyright (C) 2026 the Unified Sideload Host contributors.
 //  Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 //
-//  The apps this host already contains. Extra Tools reads the same folders the
-//  host reads, so the selector shows real sideloaded apps with their bundle ID,
-//  version and container. Nothing here invents an app or a signing identity.
+//  Standalone apps installed directly on this iPhone. Apps that run inside
+//  LiveContainer are not listed and do not get custom entitlements; the host
+//  process and LiveContainer itself manage them.
 //
 
 import Foundation
 
-struct HostedApp: Identifiable, Hashable {
+struct StandaloneApp: Identifiable, Hashable {
     let bundleID: String
     let name: String
-    let version: String
-    let containerID: String?
+    let hasIncreasedMemory: Bool
 
     var id: String { bundleID }
 
     var detail: String {
-        if let containerID, !containerID.isEmpty {
-            return "v\(version) · container \(containerID.prefix(8))"
-        }
-        return "v\(version)"
+        hasIncreasedMemory ? "Increased memory: on" : "Increased memory: off"
     }
 }
 
-enum HostedAppsCatalog {
-    /// Reads every `*.app` folder under the host's private Applications folder
-    /// and under the shared app group folder. The same bundle ID is listed once.
-    static func load() -> [HostedApp] {
-        let fileManager = FileManager.default
-        // Without an app group both paths are the same folder: scan it once.
-        var roots: [URL] = [LCPath.bundlePath]
-        if LCPath.lcGroupBundlePath.path != LCPath.bundlePath.path {
-            roots.append(LCPath.lcGroupBundlePath)
+enum StandaloneAppsCatalog {
+    /// True only for apps installed directly on the phone. Slice, the host
+    /// itself and its app extensions are excluded so entitlements are never
+    /// requested for apps that run inside LiveContainer.
+    static func isStandalone(bundleID: String) -> Bool {
+        let host = Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer"
+        if bundleID == host || bundleID.hasPrefix(host + ".") {
+            return false
         }
+        return true
+    }
 
-        var found: [String: HostedApp] = [:]
-        for root in roots {
-            guard let entries = try? fileManager.contentsOfDirectory(
-                at: root,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            ) else {
-                continue
-            }
-
-            for entry in entries where entry.pathExtension == "app" {
-                guard let info = NSDictionary(contentsOfFile: entry.appendingPathComponent("Info.plist").path) as? [String: Any],
-                      let bundleID = info["CFBundleIdentifier"] as? String,
-                      !bundleID.hasPrefix("com.apple.")
-                else {
-                    continue
-                }
-
-                let name = (info["CFBundleDisplayName"] as? String)
-                    ?? (info["CFBundleName"] as? String)
-                    ?? bundleID
-                let version = (info["CFBundleShortVersionString"] as? String) ?? "—"
-                let appInfo = NSDictionary(contentsOfFile: entry.appendingPathComponent("LCAppInfo.plist").path) as? [String: Any]
-                let container = appInfo?["LCDataUUID"] as? String
-
-                found[bundleID] = HostedApp(
-                    bundleID: bundleID,
-                    name: name,
-                    version: version,
-                    containerID: container
-                )
-            }
+    /// Lists standalone sideloaded apps through the bridge, using the same
+    /// pairing file and loopback tunnel as the rest of Extra Tools.
+    @MainActor
+    static func load() async throws -> [StandaloneApp] {
+        guard let pairing = PairingStore.shared.url(for: .remoteRP) else {
+            throw BridgeError(message: "No remote pairing file yet. Open Pairing first.")
         }
-
-        return found.values.sorted {
-            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        let result = try await Bridge.run([
+            "op": "apps",
+            "host": Bridge.thisDevice,
+            "pairing_path": pairing.path,
+        ])
+        return (result as? [[String: Any]] ?? []).compactMap { entry in
+            guard let id = entry["bundle_id"] as? String,
+                  isStandalone(bundleID: id)
+            else {
+                return nil
+            }
+            let name = entry["name"] as? String ?? id
+            let memory = entry["increased_memory"] as? Bool ?? false
+            return StandaloneApp(bundleID: id, name: name, hasIncreasedMemory: memory)
         }
     }
 }
@@ -89,7 +71,7 @@ enum EntitlementsStore {
     /// Writes the chosen keys for each app. The file name is the bundle ID, so
     /// the file can be given to a signing tool without a rename.
     @discardableResult
-    static func save(keys: Set<String>, for apps: [HostedApp]) throws -> [URL] {
+    static func save(keys: Set<String>, for apps: [StandaloneApp]) throws -> [URL] {
         guard !keys.isEmpty else { throw EntitlementFileError.nothingSelected }
         guard !apps.isEmpty else { throw EntitlementFileError.noApps }
 
@@ -116,7 +98,7 @@ enum EntitlementFileError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .nothingSelected: return "Turn on at least one capability first."
-        case .noApps: return "Select at least one sideloaded app."
+        case .noApps: return "Select at least one standalone app installed on this iPhone."
         }
     }
 }

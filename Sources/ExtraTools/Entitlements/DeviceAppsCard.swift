@@ -31,7 +31,7 @@ struct DeviceAppsCard: View {
             ExtraToolsCard {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Apps on this iPhone").font(ExtraToolsTheme.titleFont())
-                    Text("Listing needs the pairing file (Pairing) and the loopback tunnel. Apps that run inside LiveContainer share LiveContainer's limit, so turn it on for LiveContainer.")
+                    Text("Apps installed directly on this iPhone. Apps that run inside LiveContainer are not listed and get no custom entitlements. Listing needs the pairing file (Pairing) and the loopback tunnel.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -78,7 +78,9 @@ struct DeviceAppsCard: View {
         do {
             let result = try await Bridge.run(["op": "apps", "host": Bridge.thisDevice, "pairing_path": pairing.path])
             apps = (result as? [[String: Any]] ?? []).compactMap { entry in
-                guard let id = entry["bundle_id"] as? String else { return nil }
+                guard let id = entry["bundle_id"] as? String,
+                      StandaloneAppsCatalog.isStandalone(bundleID: id)
+                else { return nil }
                 return DeviceApp(id: id, name: entry["name"] as? String ?? id, hasMemory: entry["increased_memory"] as? Bool ?? false)
             }
             chosen.formIntersection(apps.map(\.id))

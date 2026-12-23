@@ -38,9 +38,13 @@ official `LiveContainer+SideStore` build.
   identifier and also tries `group.com.unifiedsideload.host`.
 - `LiveContainer/Tweaks/NSFileManager+GuestHooks.m`: two guards against a nil
   app group path or `LC_HOME_PATH`.
-- `SideStoreSupport/SideStoreHooks.m`: a save that would raise on an unopened
-  database returns an error, and an anisette server handed over by Side by Side
-  is applied.
+- `SideStoreSupport/SideStoreHooks.m`: a save on a context with no persistent
+  store is a logged no-op instead of an exception, a "Return to LiveContainer"
+  button is added to every SideStore tab, and an anisette server handed over by
+  Side by Side is applied.
+- `LiveContainerSwiftUI/Views/Settings/LCJITLessDiagnoseView.swift` and
+  `LCSettingsView.swift`: the JIT-less instant-fix section is shown. Its source
+  is in `Sources/ExtraTools/JITLess/`.
 - `Configs/Loopback.conf` and `Configs/SideStore.conf` are added to `Resources/`.
 
 The source patches are exact-match edits against the pinned commit. If the
@@ -61,9 +65,15 @@ upstream text differs, the build stops before it can produce a broken app.
 `Frameworks/SideStoreApp.framework`, certificate import, app refresh, and the
 `EMProxy` server used through WireGuard.
 
-**Modifications:** none to upstream source. It is embedded exactly as upstream
-does. Extra Tools reads and writes the pairing files in SideStore's own
-container so both modules share one file.
+**Modifications** (all in `scripts/integrate-extratools.rb`):
+
+- `AltStore/Core/Model/DatabaseManager/PersistentContainer.swift`: after a
+  retry loads the store, the view context is attached to the coordinator again.
+- `AltStore/LaunchViewController.swift`: a manual Retry resets the retry count
+  and reloads the database.
+
+Extra Tools reads and writes the pairing files in SideStore's own container so
+both modules share one file.
 
 ---
 
