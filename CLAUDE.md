@@ -81,11 +81,20 @@ events (`progress`, `2fa`, `certificates`, `advertise`, `pin`) and returns a
 ## Constraints and gotchas
 
 - **Patch markers** must not appear in the unpatched text; the script aborts.
-- **SideStore gets no app group file hook** (`if(!isSideStore)` in upstream), so
-  it needs a granted App Group. The `lc_save:` guard makes saves a logged no-op
-  when no persistent store is loaded; it does not open the database.
+- **One App Group value:** `group.com.SideStore.SideStore`. The host and
+  widget entitlements, `Info.plist` `ALTAppGroups` and the SideStore hook must
+  match. The lookup reads `ALTAppGroups`, the provisioning profile and the
+  process entitlements first, then team-suffixed forms.
+- **SideStore gets no app group file hook** (`if(!isSideStore)` in upstream).
+  If `containerURL` returns nil, `FileManager+SharedDirectories.swift` falls
+  back to `Library/Application Support/SideStore` in the host sandbox with a
+  warning. The `lc_save:` guard still makes saves a logged no-op until a store
+  loads.
 - **No app group fallback** in `+[LCSharedUtils appGroupPath]`: `LCBootstrap.m`
   queries `NSFileManager` directly.
+- **Packaged entitlements:** `scripts/build-ipa.sh` signs the host ad hoc with
+  the resolved `entitlements.xml`, so CI can read host and widget App Groups
+  with `codesign -d --entitlements :-`.
 - **TLS:** the bridge installs rustls's `ring` provider before any HTTP client,
   or sign-in panics. Keep `ring` in both `idevice` and `isideload`.
 - **Tunnel:** reach this iPhone at `10.7.0.1` (lockdownd 62078, RemotePairing

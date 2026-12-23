@@ -35,7 +35,10 @@ official `LiveContainer+SideStore` build.
 - `LiveContainerSwiftUI/Views/LCTabView.swift`: one tab entry that shows
   `ExtraToolsRootView`.
 - `LiveContainer/LCSharedUtils.m`: the app group lookup works without a team
-  identifier and also tries `group.com.unifiedsideload.host`.
+  identifier. It reads `ALTAppGroups`, the embedded provisioning profile and
+  the process entitlements, tries team-suffixed forms, and checks the expected
+  names last. `entitlements.xml`, the extension entitlements and the widget
+  entitlement use the single App Group `group.com.SideStore.SideStore`.
 - `LiveContainer/Tweaks/NSFileManager+GuestHooks.m`: two guards against a nil
   app group path or `LC_HOME_PATH`.
 - `SideStoreSupport/SideStoreHooks.m`: a save on a context with no persistent
@@ -71,6 +74,9 @@ upstream text differs, the build stops before it can produce a broken app.
   retry loads the store, the view context is attached to the coordinator again.
 - `AltStore/LaunchViewController.swift`: a manual Retry resets the retry count
   and reloads the database.
+- `Shared/Extensions/FileManager+SharedDirectories.swift`: when no App Group
+  container is available, log a warning and use a private
+  `Application Support/SideStore` folder in the host sandbox.
 
 Extra Tools reads and writes the pairing files in SideStore's own container so
 both modules share one file.

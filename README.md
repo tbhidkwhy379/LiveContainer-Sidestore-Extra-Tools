@@ -50,13 +50,21 @@ pairing location, repository link and licences.
 Tools › Settings opens the share sheet with `Loopback.conf` for the WireGuard
 app.
 
-### App groups (no manual setup)
+### App group
 
-`ALTAppGroups` is set to the neutral default `group.com.unifiedsideload.host`. Signers
-that auto-register groups (SideStore, AltStore) create it with zero user steps.
-When no group is available, the host and guest apps still launch, but SideStore
-cannot open its database. It reports that, and no longer crashes on a later save.
-Sign the app again with a signer that grants a group.
+The host app, the LiveWidget extension and the built-in SideStore all use one
+App Group: `group.com.SideStore.SideStore`. It is the same value in the host
+and widget entitlements, in `Info.plist` `ALTAppGroups` and in the SideStore
+hook.
+
+The runtime lookup reads `ALTAppGroups`, the embedded provisioning profile and
+the process entitlements first. It also tries the team-suffixed form, because
+some signers add a team ID. CI reads the packaged entitlements with `codesign`
+and fails if the host and widget values differ or are missing.
+
+If a signer grants no App Group, SideStore logs a warning and uses a private
+folder in the host sandbox (`Library/Application Support/SideStore`). It still
+opens its database and does not stop at the App Group alert.
 
 ### Loopback tunnel choice
 

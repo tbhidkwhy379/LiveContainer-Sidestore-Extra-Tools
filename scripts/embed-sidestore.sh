@@ -77,9 +77,15 @@ if [ -d "$WIDGET_SRC" ]; then
   if [ -f "$WIDGET/AltWidgetExtension" ]; then
     mv "$WIDGET/AltWidgetExtension" "$WIDGET/LiveWidgetExtension"
   fi
+  # The widget must carry the same App Group as the host ALTAppGroups value.
+  WIDGET_ENTITLEMENTS="$LC/.github/sidelc/LiveWidgetExtension_adhoc.xml"
+  if ! grep -q '<string>group.com.SideStore.SideStore</string>' "$WIDGET_ENTITLEMENTS"; then
+    echo "::error title=embed-sidestore::$WIDGET_ENTITLEMENTS does not grant group.com.SideStore.SideStore"
+    exit 1
+  fi
   codesign --force --sign - \
-    --entitlements "$LC/.github/sidelc/LiveWidgetExtension_adhoc.xml" \
-    "$WIDGET/LiveWidgetExtension"
+    --entitlements "$WIDGET_ENTITLEMENTS" \
+    "$WIDGET"
 fi
 
 # Intent definitions and metadata travel with the store.

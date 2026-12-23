@@ -135,14 +135,56 @@ end
 patch(SHARED, 'case extraTools', enum_before, enum_after, 'tab identifier')
 patch(TABVIEW, 'ExtraToolsRootView()', tab_anchor, tab_insert + tab_anchor, 'Extra Tools tab')
 
+# ------------------------------------------- align App Group entitlements
+#
+# The host, the widget and the built-in SideStore all use one App Group id:
+# group.com.SideStore.SideStore. It matches Info.plist ALTAppGroups and the
+# SideStoreSupport hook, so the signer grant and the runtime lookup agree.
+# Upstream lists an extra AltStore group in the host and extension
+# entitlements. Remove it so host and widget carry the same group value.
+
+ENTITLEMENTS = File.join(lc, 'entitlements.xml')
+LAUNCH_ENTITLEMENTS = File.join(lc, 'LaunchAppExtension/LaunchAppExtension.entitlements')
+SHARE_ENTITLEMENTS = File.join(lc, 'ShareExtension/ShareExtension.entitlements')
+PROCESS_ENTITLEMENTS = File.join(lc, 'LiveProcess/LiveProcess.entitlements')
+
+entitlements_before = <<"XML"
+\t<key>com.apple.security.application-groups</key>
+\t<array>
+\t\t<string>$(APP_GROUP_SIDESTORE)</string>
+\t\t<string>$(APP_GROUP_ALTSTORE)</string>
+\t</array>
+XML
+
+entitlements_after = <<"XML"
+\t<!-- ExtraTools: keep one App Group value, matching ALTAppGroups and the widget. -->
+\t<key>com.apple.security.application-groups</key>
+\t<array>
+\t\t<string>$(APP_GROUP_SIDESTORE)</string>
+\t</array>
+XML
+
+[
+  [ENTITLEMENTS, 'host App Group entitlement'],
+  [LAUNCH_ENTITLEMENTS, 'LaunchAppExtension App Group entitlement'],
+  [SHARE_ENTITLEMENTS, 'ShareExtension App Group entitlement'],
+  [PROCESS_ENTITLEMENTS, 'LiveProcess App Group entitlement'],
+].each do |path, label|
+  patch(path, 'ExtraTools: keep one App Group value',
+        entitlements_before, entitlements_after, label)
+end
+
 # ------------------------------------------------------------ app group safety
 #
-# The host is built unsigned, so it carries no app group entitlement. Then
-# +[LCSharedUtils appGroupID] finds no group and the host starts no guest with
-# an app group path. A guest app asks for that group, and the guest hook passes
-# the nil path to -[NSURL fileURLWithPath:], which raises
-# "nil string parameter" and kills the guest at launch. Two patches keep the
-# lookup and the hook safe when there is no app group.
+# The host is built unsigned, so +[LCSharedUtils appGroupID] can find no
+# granted group. Then the host starts no guest with an app group path, and a
+# guest app asks for that group. The guest hook passes the nil path to
+# -[NSURL fileURLWithPath:], which raises "nil string parameter" and kills
+# the guest at launch. These patches keep the lookup and the hook safe.
+#
+# The lookup checks ALTAppGroups, the embedded provisioning profile and the
+# process entitlements first, including the team-suffixed group names that
+# free Apple ID signers can grant. Hard-coded names are the last fallback.
 
 APP_GROUP_LOOKUP = File.join(lc, 'LiveContainer/LCSharedUtils.m')
 GUEST_FS_HOOK = File.join(lc, 'LiveContainer/Tweaks/NSFileManager+GuestHooks.m')
@@ -155,15 +197,114 @@ group_list_before = <<'OBJ'
 OBJ
 
 group_list_after = <<'OBJ'
-        // stringByAppendingPathExtension: raises on a nil team id, and an
-        // unsigned build has no team id. Build the list without that call.
-        NSString *team = [self teamIdentifier];
-        NSMutableArray<NSString *> *possibleAppGroups = [NSMutableArray array];
-        // Auto-detect whatever App Group the signer actually granted, plus the
-        // neutral default used by ALTAppGroups. Entitlement fallback below
-        // covers any group the signer adds that is not in this list.
-        for (NSString *base in @[@"group.com.unifiedsideload.host", @"group.com.SideStore.SideStore", @"group.com.rileytestut.AltStore"]) {
-            [possibleAppGroups addObject:team.length ? [base stringByAppendingPathExtension:team] : base];
+        // Read the granted group from ALTAppGroups, the provisioning profile
+        // and the process entitlements, then try the expected names.
+        NSArray<NSString *> *possibleAppGroups = [self lcAppGroupCandidates];
+OBJ
+
+app_group_method_before = <<'OBJ'
++ (NSString *)appGroupID {
+    static dispatch_once_t once;
+    static NSString *appGroupID = @"Unknown";
+OBJ
+
+app_group_method_after = <<'OBJ'
++ (NSArray<NSString *> *)lcAppGroupCandidates {
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    void (^add)(id) = ^(id value) {
+        if (![value isKindOfClass:NSString.class] || [value length] == 0) {
+            return;
+        }
+        NSString *group = (NSString *)value;
+        if (![candidates containsObject:group]) {
+            [candidates addObject:group];
+        }
+    };
+
+    NSString *team = [self teamIdentifier];
+    void (^addWithTeamSuffix)(id) = ^(id value) {
+        add(value);
+        if ([value isKindOfClass:NSString.class] && team.length) {
+            add([(NSString *)value stringByAppendingPathExtension:team]);
+        }
+    };
+
+    // ALTAppGroups from the host Info.plist: the signer registers and grants
+    // these groups. Check them before any hard-coded fallback.
+    NSBundle *hostBundle = lcMainBundle ?: NSBundle.mainBundle;
+    id altGroups = [hostBundle objectForInfoDictionaryKey:@"ALTAppGroups"];
+    if ([altGroups isKindOfClass:NSArray.class]) {
+        for (id group in (NSArray *)altGroups) {
+            addWithTeamSuffix(group);
+        }
+    }
+
+    // The embedded provisioning profile has the exact granted group names.
+    NSData *profileData = [NSData dataWithContentsOfURL:[hostBundle.bundleURL URLByAppendingPathComponent:@"embedded.mobileprovision"]];
+    if (profileData.length) {
+        NSData *xmlStart = [@"<?xml" dataUsingEncoding:NSUTF8StringEncoding];
+        NSData *xmlEnd = [@"</plist>" dataUsingEncoding:NSUTF8StringEncoding];
+        NSRange startRange = [profileData rangeOfData:xmlStart options:0 range:NSMakeRange(0, profileData.length)];
+        if (startRange.location != NSNotFound) {
+            NSRange searchRange = NSMakeRange(startRange.location, profileData.length - startRange.location);
+            NSRange endRange = [profileData rangeOfData:xmlEnd options:0 range:searchRange];
+            if (endRange.location != NSNotFound) {
+                NSRange plistRange = NSMakeRange(startRange.location, NSMaxRange(endRange) - startRange.location);
+                NSData *plistData = [profileData subdataWithRange:plistRange];
+                id plist = [NSPropertyListSerialization propertyListWithData:plistData options:0 format:nil error:nil];
+                if ([plist isKindOfClass:NSDictionary.class]) {
+                    id entitlements = ((NSDictionary *)plist)[@"Entitlements"];
+                    id groups = [entitlements isKindOfClass:NSDictionary.class] ? ((NSDictionary *)entitlements)[@"com.apple.security.application-groups"] : nil;
+                    if ([groups isKindOfClass:NSArray.class]) {
+                        for (id group in (NSArray *)groups) {
+                            addWithTeamSuffix(group);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The App Groups actually granted to this process.
+    CFErrorRef error = NULL;
+    void *taskSelf = SecTaskCreateFromSelf(NULL);
+    CFTypeRef value = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.security.application-groups"), &error);
+    CFRelease(taskSelf);
+    if (value) {
+        NSArray *groups = (__bridge_transfer NSArray *)value;
+        if ([groups isKindOfClass:NSArray.class]) {
+            for (id group in groups) {
+                addWithTeamSuffix(group);
+            }
+        }
+    }
+
+    // A group that worked before.
+    addWithTeamSuffix([lcUserDefaults objectForKey:@"LCAppGroupID"]);
+
+    // Expected names, with and without the signer's team id suffix.
+    for (NSString *base in @[@"group.com.SideStore.SideStore", @"group.com.rileytestut.AltStore"]) {
+        addWithTeamSuffix(base);
+    }
+    return [candidates copy];
+}
+
++ (NSString *)appGroupID {
+    static dispatch_once_t once;
+    static NSString *appGroupID = nil;
+OBJ
+
+app_group_entitlement_before = <<'OBJ'
+        NSArray* appGroups = (__bridge NSArray *)value;
+        if(appGroups.count > 0) {
+            appGroupID = [appGroups firstObject];
+        }
+OBJ
+
+app_group_entitlement_after = <<'OBJ'
+        NSArray* appGroups = (__bridge NSArray *)value;
+        if(appGroups.count > 0 && [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:[appGroups firstObject]]) {
+            appGroupID = [appGroups firstObject];
         }
 OBJ
 
@@ -191,8 +332,12 @@ hook_home_after = <<'OBJ'
         result = [NSURL fileURLWithPath:[NSString stringWithFormat:@"%s/Documents/Data/AppGroup/%@", lcHome ? lcHome : "", groupIdentifier]];
 OBJ
 
-patch(APP_GROUP_LOOKUP, 'possibleAppGroups = [NSMutableArray array]',
-      group_list_before, group_list_after, 'app group lookup without a team id')
+patch(APP_GROUP_LOOKUP, 'lcAppGroupCandidates',
+      app_group_method_before, app_group_method_after, 'app group candidates helper')
+patch(APP_GROUP_LOOKUP, '[self lcAppGroupCandidates]',
+      group_list_before, group_list_after, 'app group lookup candidates')
+patch(APP_GROUP_LOOKUP, 'containerURLForSecurityApplicationGroupIdentifier:[appGroups firstObject]]',
+      app_group_entitlement_before, app_group_entitlement_after, 'app group entitlement fallback guard')
 patch(GUEST_FS_HOOK, 'NSString *lcGroupPath = NSUserDefaults.lcAppGroupPath',
       hook_return_before, hook_return_after, 'guest hook without an app group path')
 patch(GUEST_FS_HOOK, 'const char *lcHome = getenv',
@@ -374,6 +519,58 @@ patch(SIDESTORE_HOOKS, 'lc_save:(NSError', save_guard_before, save_guard_after, 
 patch(SIDESTORE_HOOKS, 'SSReturnToLiveContainerTarget', return_button_before, return_button_after, 'SideStore return button helpers')
 patch(SIDESTORE_HOOKS, 'SSInstallReturnButton(self)', my_apps_before, my_apps_after, 'SideStore My Apps return button')
 patch(SIDESTORE_HOOKS, 'ExtraToolsHandoff.plist', install_before, install_after, 'SideStore hook installation')
+
+# ------------------------------------------- SideStore sandbox fallback
+#
+# The built-in SideStore runs inside the host app. If the signer did not grant
+# an App Group, SideStore must still open its database. Use a private folder in
+# the host sandbox and log a clear warning instead of stopping launch.
+
+SHARED_DIRECTORIES = File.join(ss, 'Shared/Extensions/FileManager+SharedDirectories.swift')
+
+shared_dir_before = [
+  '    var altstoreSharedDirectory: URL? {',
+  '        #if os(tvOS)',
+  '        return self.cachesDirectory',
+  '        #else',
+  '        guard let appGroup = Bundle.main.altstoreAppGroup else {',
+  '            return nil',
+  '        }',
+  '        ',
+  '        let sharedDirectoryURL = self.containerURL(forSecurityApplicationGroupIdentifier: appGroup)',
+  '        return sharedDirectoryURL',
+  '        #endif',
+  '    }',
+].join("\n")
+
+shared_dir_after = <<'SWIFT'
+    var altstoreSharedDirectory: URL? {
+        #if os(tvOS)
+        return self.cachesDirectory
+        #else
+        let appGroup = Bundle.main.altstoreAppGroup
+
+        // The built-in SideStore runs inside LiveContainer's process. If the
+        // signer did not grant an App Group, use a private folder inside the
+        // host sandbox instead of blocking launch with a fatal alert.
+        if let appGroup, let sharedDirectoryURL = self.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
+            return sharedDirectoryURL
+        }
+
+        guard let applicationSupport = self.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let fallbackDirectoryURL = applicationSupport.appendingPathComponent("SideStore", isDirectory: true)
+        try? self.createDirectory(at: fallbackDirectoryURL, withIntermediateDirectories: true)
+        let message = "[SideStore] WARNING: App Group container is unavailable (group: \(appGroup ?? "nil")). Falling back to private sandbox directory: \(fallbackDirectoryURL.path)"
+        NSLog("%@", message)
+        return fallbackDirectoryURL
+        #endif
+    }
+SWIFT
+
+patch(SHARED_DIRECTORIES, 'WARNING: App Group container is unavailable',
+      shared_dir_before, shared_dir_after, 'SideStore private sandbox fallback')
 
 # ------------------------------------------- SideStore database retry safety
 #

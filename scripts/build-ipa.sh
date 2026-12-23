@@ -166,18 +166,42 @@ LAN_NOTE="Pairs with a nearby iPhone to install apps on it, and reaches this iPh
 # upstream's own CI does. Without a granted group SideStore cannot open its
 # database.
 /usr/libexec/PlistBuddy -c "Add :ALTAppGroups array" "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.unifiedsideload.host" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.unifiedsideload.host" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.SideStore.SideStore" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.SideStore.SideStore" "$PLIST"
 
-echo "    app group: ALTAppGroups names group.com.unifiedsideload.host"
+echo "    app group: ALTAppGroups names group.com.SideStore.SideStore"
 
 echo "    Build the Extra Tools bridge (Rust)"
 bash "$ROOT/scripts/build-bridge.sh" "$APP"
 
+echo "    Sign the host ad hoc with its resolved App Group entitlement"
+HOST_ENTITLEMENTS="$BUILD/Host.adhoc.entitlements"
+sed -e 's|\$(DEVELOPMENT_TEAM)|AAAAA11111|g' \
+  -e 's|\$(AppIdentifierPrefix)|AAAAA11111.|g' \
+  -e "s|\$(PRODUCT_BUNDLE_IDENTIFIER)|$BUNDLE_ID|g" \
+  -e 's|\$(APP_GROUP_SIDESTORE)|group.com.SideStore.SideStore|g' \
+  -e 's|\$(APP_GROUP_ALTSTORE)|group.com.rileytestut.AltStore|g' \
+  "$LC/entitlements.xml" > "$HOST_ENTITLEMENTS"
+plutil -lint "$HOST_ENTITLEMENTS" >/dev/null
+
+# Sign nested code first, then the host. Keep the existing widget signature:
+# embed-sidestore.sh signed it with the matching App Group entitlement.
+for item in \
+  "$APP"/Frameworks/*.dylib \
+  "$APP"/Frameworks/*.framework \
+  "$APP"/PlugIns/*.appex
+do
+  [ -e "$item" ] || continue
+  case "$item" in
+    */LiveWidgetExtension.appex) continue ;;
+  esac
+  codesign --force --sign - "$item" >/dev/null
+done
+codesign --force --sign - --entitlements "$HOST_ENTITLEMENTS" "$APP"
+
 rm -rf "$BUILD/Payload"
 mkdir -p "$BUILD/Payload"
 cp -R "$APP" "$BUILD/Payload/$APP_NAME.app"
-rm -rf "$BUILD/Payload/$APP_NAME.app/_CodeSignature"
 ( cd "$BUILD" && zip -qry "$IPA" Payload )
 echo "==> Wrote $IPA"
 unzip -l "$IPA" | tail -5
