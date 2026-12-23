@@ -31,7 +31,7 @@ struct DeviceAppsCard: View {
             ExtraToolsCard {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Apps on this iPhone").font(ExtraToolsTheme.titleFont())
-                    Text("Apps installed directly on this iPhone. Apps that run inside LiveContainer are not listed and get no custom entitlements. Listing needs the pairing file (Pairing) and the loopback tunnel.")
+                    Text("Apps installed directly on this iPhone, including LiveContainer itself (com.kdt.livecontainer) so its memory limit and entitlements can be configured. Apps that run inside LiveContainer are not listed. Listing needs the pairing file (Pairing) and the loopback tunnel.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -54,8 +54,14 @@ struct DeviceAppsCard: View {
                     ExtraToolsPrimaryButton(title: "Load installed apps", systemImage: "arrow.clockwise", tint: .purple, isEnabled: Bridge.isAvailable && !isBusy) {
                         Task { await load() }
                     }
-                    ExtraToolsPrimaryButton(title: "Turn on Increased Memory Limit", systemImage: "memorychip", tint: .green, isEnabled: session.email != nil && !chosen.isEmpty && !isBusy) {
+                    ExtraToolsPrimaryButton(title: "Turn on Increased Memory Limit", systemImage: "memorychip", tint: .green, isEnabled: session.hasActiveSession && !chosen.isEmpty && !isBusy) {
                         Task { await enable() }
+                    }
+                    if session.isFreeTeam {
+                        Text("Free Apple ID: Increased Memory Limit and App Groups work. Game Center, HealthKit, HomeKit, Multipath and Wi-Fi Info are paid-team only and are stripped clearly.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let status {
                         Text(status)
@@ -69,7 +75,7 @@ struct DeviceAppsCard: View {
     }
 
     private func load() async {
-        guard let pairing = PairingStore.shared.url(for: .remoteRP) else {
+        guard let pairing = PairingStore.shared.activeRemotePairingURL else {
             status = "No remote pairing file yet. Open Pairing first."
             return
         }
@@ -77,11 +83,18 @@ struct DeviceAppsCard: View {
         defer { isBusy = false }
         do {
             let result = try await Bridge.run(["op": "apps", "host": Bridge.thisDevice, "pairing_path": pairing.path])
-            apps = (result as? [[String: Any]] ?? []).compactMap { entry in
+            let loaded = (result as? [[String: Any]] ?? []).compactMap { entry -> StandaloneApp? in
                 guard let id = entry["bundle_id"] as? String,
                       StandaloneAppsCatalog.isStandalone(bundleID: id)
                 else { return nil }
-                return DeviceApp(id: id, name: entry["name"] as? String ?? id, hasMemory: entry["increased_memory"] as? Bool ?? false)
+                return StandaloneApp(
+                    bundleID: id,
+                    name: entry["name"] as? String ?? id,
+                    hasIncreasedMemory: entry["increased_memory"] as? Bool ?? false
+                )
+            }
+            apps = StandaloneAppsCatalog.mergingHost(loaded).map { app in
+                DeviceApp(id: app.bundleID, name: app.name, hasMemory: app.hasIncreasedMemory)
             }
             chosen.formIntersection(apps.map(\.id))
             status = apps.isEmpty ? "No sideloaded apps found." : nil

@@ -10,6 +10,7 @@ import SwiftUI
 
 struct ExtraToolsSettingsView: View {
     @ObservedObject var pairing: PairingController
+    @ObservedObject private var account = AppleSession.mine
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(VPNMode.storageKey) private var vpnMode = VPNMode.wireGuard.rawValue
@@ -111,6 +112,21 @@ struct ExtraToolsSettingsView: View {
 
     private var accountSection: some View {
         Section {
+            LabeledContent("Saved Apple ID", value: account.email ?? account.savedEmail ?? "Not signed in")
+            if account.email != nil {
+                LabeledContent("Account type", value: account.accountBadge)
+                if let teamName = account.teamName, !teamName.isEmpty {
+                    LabeledContent("Team", value: teamName)
+                }
+                Button("Sign Out") { Task { await account.signOut() } }
+                Button("Switch Account") { Task { await account.switchAccount() } }
+                Button("Forget Account", role: .destructive) { Task { await account.forgetAccount() } }
+            } else if account.savedEmail != nil {
+                Button("Switch Account / Sign In Again") { Task { await account.switchAccount() } }
+            }
+            if let error = account.error {
+                Text(error).font(.caption).foregroundStyle(ExtraToolsTheme.warning)
+            }
             TextField("Anisette server", text: $anisetteURL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -118,7 +134,7 @@ struct ExtraToolsSettingsView: View {
         } header: {
             Text("Apple Account")
         } footer: {
-            Text("Signing happens on this iPhone. Your password is sent only as part of Apple's sign-in and is not saved; the session is forgotten when the app closes. A signing key and anisette state are kept in this app's private folder. The anisette server receives device identifiers, never your Apple ID or password. For Side by Side, the other person's files are deleted when you tap Done.")
+            Text("Signing happens on this iPhone. Your password is sent only for Apple's sign-in and is never saved. The developer session token is stored encrypted in the iOS Keychain (this device only) and restored at launch, so you do not sign in for every refresh or entitlement change. Sign Out or Forget Account removes the token; Forget Account also deletes the signing key and anisette state. The anisette server receives device identifiers, never your Apple ID or password. For Side by Side, the other person's temporary session is forgotten when you tap Done.")
         }
     }
 

@@ -192,20 +192,118 @@ fn location_session() -> &'static Mutex<Option<mpsc::Sender<Command>>> {
     SESSION.get_or_init(Default::default)
 }
 
+fn mounted_image_types(entries: &[plist::Value]) -> Vec<String> {
+    let mut types = Vec::new();
+    for entry in entries {
+        let Some(dictionary) = entry.as_dictionary() else { continue };
+        if let Some(kind) = dictionary.get("ImageType").and_then(|value| value.as_string()) {
+            types.push(kind.to_string());
+            continue;
+        }
+        for value in dictionary.values().filter_map(|value| value.as_string()) {
+            if value.contains("Developer") || value.contains("Personalized") {
+                types.push(value.to_string());
+                break;
+            }
+        }
+    }
+    types
+}
+
+/// Keeps the real device error code and adds the checks the user can act on.
+fn mount_failure(error: &idevice::IdeviceError, developer_mode: Option<bool>) -> String {
+    let raw = format!("{error}");
+    let debug = format!("{error:?}");
+    let code = match error {
+        idevice::IdeviceError::UnknownErrorType(code) => code.clone(),
+        _ => String::new(),
+    };
+    let mut parts = vec![format!("mount developer disk image failed: {raw}")];
+    if !code.is_empty() {
+        parts.push(format!("device error code: {code}"));
+    }
+    parts.push(format!("device error detail: {debug}"));
+    match error {
+        idevice::IdeviceError::DeviceLocked => parts.push(
+            "The iPhone is locked. Unlock it and keep it unlocked while applying a position.".to_string(),
+        ),
+        idevice::IdeviceError::DeveloperModeNotEnabled => parts.push(
+            "Developer Mode is not enabled. Turn it on in Settings → Privacy & Security → Developer Mode, then restart the iPhone if iOS asks.".to_string(),
+        ),
+        idevice::IdeviceError::ImageNotMounted => parts.push(
+            "No personalized developer disk image is mounted. Tap Clear / Re-download DDI cache in Location, then try again.".to_string(),
+        ),
+        _ => {}
+    }
+    match developer_mode {
+        Some(false) => parts.push(
+            "Developer Mode status is OFF. Turn it on in Settings → Privacy & Security → Developer Mode.".to_string(),
+        ),
+        Some(true) => parts.push("Developer Mode status is ON.".to_string()),
+        None => {}
+    }
+    parts.push(
+        "Keep the iPhone unlocked, verify Developer Mode in Settings → Privacy & Security → Developer Mode, then tap Clear / Re-download DDI cache in Extra Tools → Location and try again.".to_string(),
+    );
+    parts.join(" ")
+}
+
 async fn mount_developer_image(tunnel: &mut Tunnel, ddi_dir: &Path) -> Result<()> {
     let mut mounter = ImageMounter::connect_rsd(&mut tunnel.adapter, &mut tunnel.rsd)
         .await
         .map_err(fail("image mounter"))?;
-    if mounter.lookup_image("Personalized").await.is_ok() {
-        return Ok(());
+
+    // Verify whether a personalized image is already mounted first. Do not
+    // remount over a working image.
+    match mounter.lookup_image("Personalized").await {
+        Ok(_) => return Ok(()),
+        Err(error @ idevice::IdeviceError::DeviceLocked)
+        | Err(error @ idevice::IdeviceError::DeveloperModeNotEnabled) => {
+            return Err(mount_failure(&error, None));
+        }
+        // NotFound or an unrecognised lookup reply: check the mounted list and
+        // then try a normal mount.
+        Err(_) => {}
     }
+    if let Ok(entries) = mounter.copy_devices().await {
+        let mounted = mounted_image_types(&entries);
+        if mounted.iter().any(|kind| {
+            kind.eq_ignore_ascii_case("Personalized") || kind.eq_ignore_ascii_case("Developer")
+        }) {
+            return Ok(());
+        }
+    }
+
+    let developer_mode = match mounter.query_developer_mode_status().await {
+        Ok(enabled) => Some(enabled),
+        Err(error @ idevice::IdeviceError::DeviceLocked)
+        | Err(error @ idevice::IdeviceError::DeveloperModeNotEnabled) => {
+            return Err(mount_failure(&error, None));
+        }
+        Err(_) => None,
+    };
+    if developer_mode == Some(false) {
+        return Err(
+            "Developer Mode is OFF. Turn it on in Settings → Privacy & Security → Developer Mode, \
+             keep the iPhone unlocked, then try Apply position again."
+                .to_string(),
+        );
+    }
+
     let chip_id = tunnel
         .rsd
         .properties
         .get("UniqueChipID")
         .and_then(|v| v.as_unsigned_integer())
         .ok_or("the iPhone did not report its chip ID")?;
-    let read = |name: &str| std::fs::read(ddi_dir.join(name)).map_err(fail("developer disk image"));
+    let read = |name: &str| {
+        std::fs::read(ddi_dir.join(name)).map_err(|error| {
+            format!(
+                "developer disk image cache is missing or unreadable ({name}): {error}. \
+                 Tap Clear / Re-download DDI cache in Location and try again."
+            )
+        })
+    };
     mounter
         .mount_personalized_rsd(
             &mut tunnel.adapter,
@@ -217,7 +315,7 @@ async fn mount_developer_image(tunnel: &mut Tunnel, ddi_dir: &Path) -> Result<()
             chip_id,
         )
         .await
-        .map_err(fail("mount developer disk image (is Developer Mode on?)"))
+        .map_err(|error| mount_failure(&error, developer_mode))
 }
 
 async fn run_location(

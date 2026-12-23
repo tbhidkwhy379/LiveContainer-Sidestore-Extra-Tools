@@ -3,8 +3,9 @@
 //! type. Requests, events and results are JSON.
 //!
 //! Privacy: the Apple ID password is used once for Apple's SRP sign-in and is
-//! never written anywhere. Only the in-memory developer session token is kept.
-//! `storage_dir` holds the signing key and anisette state.
+//! never written anywhere. Extra Tools stores only the returned developer
+//! session token in the iOS Keychain. `storage_dir` holds the signing key and
+//! anisette state.
 
 mod account;
 mod device;
@@ -91,9 +92,11 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime> {
 async fn dispatch(request: Value, events: Events) -> Result<Value> {
     match text(&request, "op")? {
         "signin" => account::sign_in(&request, events).await,
+        "restore_session" => account::restore_session(&request).await,
         "signout" => account::sign_out(&request).await,
         "install" => account::install(&request, events).await,
         "enable_memory" => account::enable_memory(&request).await,
+        "apply_entitlements" => account::apply_entitlements(&request).await,
         "pair_host" => device::pair_host(&request, events).await,
         "apps" => device::apps(&request).await,
         "location_set" => device::location_set(&request).await,

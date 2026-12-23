@@ -61,21 +61,39 @@ ruby scripts/integrate-extratools.rb
 ## Bridge interface
 
 `et_call(request_json, callback, context)` returns `{"ok", "result" | "error"}`;
-free it with `et_free`. Operations: `signin`, `signout`, `pair_host`, `install`,
-`apps`, `enable_memory`, `location_set`, `location_clear`. The callback receives
-events (`progress`, `2fa`, `certificates`, `advertise`, `pin`) and returns a
-`strdup`'d answer. Add an operation in `dispatch` in `lib.rs`.
+free it with `et_free`. Operations: `signin`, `restore_session`, `signout`,
+`pair_host`, `install`, `apps`, `enable_memory`, `apply_entitlements`,
+`location_set`, `location_clear`. The callback receives events (`progress`,
+`2fa`, `certificates`, `advertise`, `pin`) and returns a `strdup`'d answer. Add
+an operation in `dispatch` in `lib.rs`.
+
+`signin` returns the token-only session fields (`adsid`, token, duration,
+expiry) and team metadata (`team_id`, `team_name`, `is_free`). Swift stores
+those in the Keychain for `mine` only and restores them with `restore_session`.
+Passwords are never stored. `theirs` stays memory-only.
 
 ## Conventions
 
 - New `.swift` files under `Sources/ExtraTools/` are picked up automatically.
 - They compile into the `LiveContainerSwiftUI` target; avoid type names that
   collide with upstream.
+- LiveContainer itself (`com.kdt.livecontainer`) is included in the entitlement
+  app picker; its extensions (`com.kdt.livecontainer.*`) and guest apps inside
+  LiveContainer are excluded.
+- Free Apple ID entitlement rules follow SideSign's `freeEntitlements`; paid-only
+  keys are clearly marked in the UI, stripped on save/apply/install, and reported.
+  App Groups are written as `group.<bundleID>.<teamID>`.
+- Pairing files are persistent. Never delete or overwrite an existing saved
+  pairing automatically; only the confirmed Reset / Unpair action removes files.
+- DDI mount checks for an already-mounted personalized image and Developer Mode
+  first, surfaces the device error code, and offers Clear / Re-download DDI cache.
 - Long-running state lives in shared model objects, so tab switches don't cancel it.
 - Do not fake success. Say what a feature needs.
 - Never save or log an Apple ID password. Never revoke a certificate without asking.
 - SideInstaller (no binary distribution, non-commercial) and siboot (no licence)
-  are design references only. Do not copy their code.
+  are design references only. Do not copy their code. `tools.zip` contained only a
+  generic adapter for an installed siboot package, no implementation code; nothing
+  from it was copied and the archive was removed.
 - Shell scripts use `set -euo pipefail` and report failures as `::error` annotations.
 
 ## Constraints and gotchas
@@ -100,7 +118,20 @@ events (`progress`, `2fa`, `certificates`, `advertise`, `pin`) and returns a
 - **Tunnel:** reach this iPhone at `10.7.0.1` (lockdownd 62078, RemotePairing
   49152). EMProxy's 51820 is UDP.
 - **Pairing handoff:** write `ALTPairingFile.mobiledevicepairing` to SideStore's
-  Documents; SideStore migrates it and selects the protocol.
+  Documents; SideStore migrates it and selects the protocol. The integration
+  script removes SideStore's stale `isPairingReset` guards so a saved file always
+  wins, and prevents a double `.<teamID>` suffix on App Group IDs.
+- **Same-Wi-Fi refresh:** `scripts/integrate-extratools.rb` exports
+  `extra_tools_refresh_all_apps` from SideStoreSupport (`@_cdecl`). Side By Side
+  loads SideStoreSupport with `dlopen`/`dlsym`, triggers SideStore's own
+  `RefreshAllAppsIntent`, probes the saved peer on TCP 49152, then re-signs and
+  installs the saved IPA on the peer. No polling loop.
+- **Keychain account:** service `com.kdt.livecontainer.extratools.apple-session`,
+  account `mine`, `AfterFirstUnlockThisDeviceOnly`, token JSON only (never password).
+- **DDI mount:** `ImageMounter.lookup_image("Personalized")` and `copy_devices` are
+  checked before mounting; `query_developer_mode_status` runs first. Device errors
+  are reported with their raw code and Developer Mode/lock hints. The Swift DDI
+  cache validates files and can be cleared/re-downloaded.
 - **Deployment target 17.4** is repeated in `pins.env`, `Host.xcconfig` and
   `integrate-extratools.rb`.
 - The CI marker string `Sideload to a nearby device` must stay in Extra Tools.

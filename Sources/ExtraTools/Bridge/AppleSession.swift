@@ -6,14 +6,16 @@
 //  Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 //
 //  Apple ID sign-in on this iPhone. The password goes to the bridge once, for
-//  Apple's sign-in, and is not saved. The session lives in memory only.
+//  Apple's SRP sign-in, and is never saved. For "mine", only the developer
+//  session token is saved in the Keychain and restored on later launches.
+//  The Side by Side ("theirs") session stays in memory and is deleted on Done.
 //
 
 import SwiftUI
 
 @MainActor
 final class AppleSession: ObservableObject {
-    /// This iPhone's owner. The signing key stays between launches.
+    /// This iPhone's owner. The signing key and token persist between launches.
     static let mine = AppleSession(slot: "mine")
     /// The other person in Side by Side. Everything is deleted afterwards.
     static let theirs = AppleSession(slot: "theirs")
@@ -27,10 +29,22 @@ final class AppleSession: ObservableObject {
 
     let slot: String
     @Published private(set) var email: String?
+    @Published private(set) var teamID: String?
+    @Published private(set) var teamName: String?
+    @Published private(set) var isFreeTeam = false
+    @Published private(set) var savedEmail: String?
     @Published private(set) var isBusy = false
+    @Published private(set) var isRestoring = false
     @Published var error: String?
 
-    private init(slot: String) { self.slot = slot }
+    private var didAttemptRestore = false
+
+    private init(slot: String) {
+        self.slot = slot
+        if slot == "mine" {
+            savedEmail = AppleSessionKeychain.load()?.email
+        }
+    }
 
     var storageDirectory: URL {
         let base = slot == "mine"
@@ -39,12 +53,72 @@ final class AppleSession: ObservableObject {
         return base.appendingPathComponent("ExtraTools/signing-\(slot)", isDirectory: true)
     }
 
+    var hasActiveSession: Bool { email != nil && !isRestoring }
+
+    var accountBadge: String {
+        guard email != nil else { return "Not signed in" }
+        return isFreeTeam ? "Free Apple ID" : "Paid developer team"
+    }
+
+    /// Restores the saved "mine" token from the Keychain once per launch.
+    func restoreIfNeeded() async {
+        guard slot == "mine", !didAttemptRestore else { return }
+        didAttemptRestore = true
+        guard Bridge.isAvailable else { return }
+        guard let saved = AppleSessionKeychain.load() else { return }
+
+        isRestoring = true
+        defer { isRestoring = false }
+        do {
+            let result = try await Bridge.run([
+                "op": "restore_session",
+                "slot": slot,
+                "email": saved.email,
+                "adsid": saved.adsid,
+                "token": saved.token,
+                "duration": saved.duration,
+                "expiry": saved.expiry,
+                "anisette_url": Self.anisetteURL,
+                "storage_dir": storageDirectory.path,
+            ])
+            let info = result as? [String: Any] ?? [:]
+            apply(
+                email: saved.email,
+                teamID: info["team_id"] as? String ?? saved.teamID,
+                teamName: info["team_name"] as? String ?? saved.teamName,
+                isFree: info["is_free"] as? Bool ?? saved.isFree
+            )
+            let refreshed = SavedAppleSession(
+                email: saved.email,
+                teamID: teamID ?? saved.teamID,
+                teamName: teamName ?? saved.teamName,
+                isFree: isFreeTeam,
+                adsid: saved.adsid,
+                token: saved.token,
+                duration: saved.duration,
+                expiry: saved.expiry
+            )
+            try? AppleSessionKeychain.save(refreshed)
+            savedEmail = saved.email
+            error = nil
+        } catch {
+            // An expired or refused token must not block a fresh sign-in.
+            AppleSessionKeychain.delete()
+            savedEmail = nil
+            email = nil
+            teamID = nil
+            teamName = nil
+            isFreeTeam = false
+            self.error = "The saved Apple account session could not be restored. Sign in again. \(error.localizedDescription)"
+        }
+    }
+
     func signIn(email: String, password: String) async {
         isBusy = true
         error = nil
         defer { isBusy = false }
         do {
-            _ = try await Bridge.run([
+            let result = try await Bridge.run([
                 "op": "signin",
                 "slot": slot,
                 "email": email,
@@ -52,18 +126,71 @@ final class AppleSession: ObservableObject {
                 "anisette_url": Self.anisetteURL,
                 "storage_dir": storageDirectory.path,
             ])
-            self.email = email
+            let info = result as? [String: Any] ?? [:]
+            let teamID = info["team_id"] as? String
+            let teamName = info["team_name"] as? String ?? ""
+            let isFree = info["is_free"] as? Bool ?? false
+            apply(email: email, teamID: teamID, teamName: teamName, isFree: isFree)
+
+            if slot == "mine" {
+                let token = info["session"] as? [String: Any] ?? [:]
+                if let adsid = token["adsid"] as? String,
+                   let value = token["token"] as? String,
+                   let teamID {
+                    let saved = SavedAppleSession(
+                        email: email,
+                        teamID: teamID,
+                        teamName: teamName,
+                        isFree: isFree,
+                        adsid: adsid,
+                        token: value,
+                        duration: (token["duration"] as? NSNumber)?.uint64Value ?? 0,
+                        expiry: (token["expiry"] as? NSNumber)?.uint64Value ?? 0
+                    )
+                    try AppleSessionKeychain.save(saved)
+                    savedEmail = email
+                } else {
+                    throw BridgeError(message: "Apple sign-in returned no session token to save.")
+                }
+            }
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    func signOut() async {
+    /// Sign out clears the bridge session and the saved Keychain token.
+    /// `forget` also removes the signing key and anisette state.
+    func signOut(forget: Bool = false) async {
+        isBusy = true
+        defer { isBusy = false }
         _ = try? await Bridge.run(["op": "signout", "slot": slot])
-        email = nil
-        if slot != "mine" {
+        if slot == "mine" {
+            AppleSessionKeychain.delete()
+            savedEmail = nil
+        }
+        if slot != "mine" || forget {
             try? FileManager.default.removeItem(at: storageDirectory)
         }
+        email = nil
+        teamID = nil
+        teamName = nil
+        isFreeTeam = false
+        error = nil
+    }
+
+    func switchAccount() async {
+        await signOut(forget: false)
+    }
+
+    func forgetAccount() async {
+        await signOut(forget: true)
+    }
+
+    private func apply(email: String, teamID: String?, teamName: String, isFree: Bool) {
+        self.email = email
+        self.teamID = teamID
+        self.teamName = teamName
+        self.isFreeTeam = isFree
     }
 }
 
@@ -81,7 +208,30 @@ struct AppleSignInCard: View {
 
                 if let signedIn = session.email {
                     ExtraToolsValueRow(title: "Signed in", value: signedIn, valueColor: ExtraToolsTheme.success)
-                    Button("Sign out") { Task { await session.signOut() } }
+                    if let teamName = session.teamName, !teamName.isEmpty {
+                        ExtraToolsValueRow(title: "Team", value: teamName)
+                    }
+                    ExtraToolsValueRow(
+                        title: "Account type",
+                        value: session.accountBadge,
+                        valueColor: session.isFreeTeam ? .orange : ExtraToolsTheme.success
+                    )
+                    HStack(spacing: 14) {
+                        Button("Sign Out") { Task { await session.signOut() } }
+                        Button("Forget Account", role: .destructive) { Task { await session.forgetAccount() } }
+                        Button("Switch Account") { Task { await session.switchAccount() } }
+                    }
+                    .font(.subheadline)
+                    .disabled(session.isBusy)
+                } else if let saved = session.savedEmail {
+                    ExtraToolsValueRow(title: "Saved Apple ID", value: saved, valueColor: .orange)
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(session.error ?? "Restoring the saved Keychain session…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button("Sign In With Another Account") { Task { await session.switchAccount() } }
                         .font(.subheadline)
                 } else {
                     TextField("Apple ID email", text: $email)
@@ -106,13 +256,13 @@ struct AppleSignInCard: View {
                     }
                 }
 
-                if let error = session.error {
+                if let error = session.error, session.email == nil, session.savedEmail == nil {
                     Text(error).font(.caption).foregroundStyle(ExtraToolsTheme.warning)
                 }
 
-                Text(Bridge.isAvailable
-                     ? "The password is used on this iPhone to sign in to Apple and is not saved. The anisette server gets device identifiers, never your Apple ID or password."
-                     : "This build does not contain the signing bridge.")
+                Text(session.slot == "mine"
+                     ? "The password is used only for Apple's sign-in and is never saved. The session token is stored encrypted in the iOS Keychain (this device only) and restored at launch. Sign Out or Forget Account removes it."
+                     : "The password is used only for Apple's sign-in and is never saved. This account is temporary and is forgotten when you tap Done.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

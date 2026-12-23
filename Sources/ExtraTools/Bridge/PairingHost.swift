@@ -169,13 +169,19 @@ struct SelfPairingCard: View {
 
     private func pair() async {
         status = nil
-        let output = FileManager.default.temporaryDirectory.appendingPathComponent("ExtraTools/self-pairing.plist")
-        defer { try? FileManager.default.removeItem(at: output) }
         do {
+            try FileManager.default.createDirectory(
+                at: PairingStore.shared.mirrorDirectory,
+                withIntermediateDirectories: true
+            )
+            // Write the generated pairing directly into Extra Tools' persistent
+            // mirror. It is never a temporary file and is never deleted after
+            // the install; Reset / Unpair is the only removal path.
+            let output = PairingStore.shared.remotePairingMirrorURL
             _ = try await host.pair(name: "Extra Tools", output: output)
             try PairingStore.shared.install(Data(contentsOf: output), kind: .remoteRP)
             controller.refresh()
-            status = "Paired. SideStore picks the file up at its next launch."
+            status = "Paired. Saved and kept in SideStore and Extra Tools until you tap Reset / Unpair."
         } catch {
             status = error.localizedDescription
         }

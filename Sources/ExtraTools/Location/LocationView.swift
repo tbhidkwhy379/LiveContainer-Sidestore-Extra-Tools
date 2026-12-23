@@ -112,6 +112,7 @@ struct LocationView: View {
         .navigationTitle("Location")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
+            bridge.refreshCacheState()
             // onAppear also fires on tab switches; do not overwrite edits.
             guard !didLoadSaved else { return }
             didLoadSaved = true
@@ -290,6 +291,11 @@ struct LocationView: View {
                     valueColor: Bridge.isAvailable ? ExtraToolsTheme.success : ExtraToolsTheme.warning
                 )
                 ExtraToolsValueRow(title: "Tunnel", value: tunnelText)
+                ExtraToolsValueRow(
+                    title: "DDI cache",
+                    value: bridge.cacheStatus,
+                    valueColor: bridge.cacheReady ? ExtraToolsTheme.success : ExtraToolsTheme.warning
+                )
 
                 Button("Check tunnel") { probe.check() }
                     .font(.subheadline)
@@ -312,7 +318,32 @@ struct LocationView: View {
                     }
                 }
 
-                Text("Needs Developer Mode, the pairing file and the loopback tunnel. The first use downloads Apple's developer disk image. The position lasts while Extra Tools stays open; if iOS closes it, the real position returns.")
+                Divider()
+
+                Text("DDI cache recovery")
+                    .font(.subheadline.weight(.semibold))
+
+                ExtraToolsPrimaryButton(
+                    title: "Clear / Re-download DDI cache",
+                    systemImage: "arrow.down.circle",
+                    tint: .teal,
+                    isEnabled: Bridge.isAvailable && !bridge.isBusy
+                ) {
+                    Task {
+                        do { try await bridge.redownloadDDICache() } catch { message = error.localizedDescription }
+                    }
+                }
+
+                ExtraToolsPrimaryButton(
+                    title: "Clear DDI cache only",
+                    systemImage: "trash",
+                    tint: .orange,
+                    isEnabled: Bridge.isAvailable && !bridge.isBusy
+                ) {
+                    bridge.clearDDICache()
+                }
+
+                Text("Needs Developer Mode, an unlocked iPhone, the saved pairing file and the loopback tunnel. The first use downloads Apple's developer disk image (personalized DDI). If mounting fails with ImageMountFailed or the device returns another code, keep the iPhone unlocked, check Settings → Privacy & Security → Developer Mode, then tap Clear / Re-download DDI cache to replace a corrupted or mismatched cache. Extra Tools checks for an already-mounted personalized DDI before mounting again. The position lasts while Extra Tools stays open; if iOS closes it, the real position returns.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

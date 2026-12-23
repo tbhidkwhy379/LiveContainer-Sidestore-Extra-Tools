@@ -12,6 +12,7 @@ import UniformTypeIdentifiers
 struct PairingView: View {
     @ObservedObject var controller: PairingController
     @State private var showsImporter = false
+    @State private var showsResetConfirmation = false
 
     var body: some View {
         ScrollView {
@@ -61,6 +62,18 @@ struct PairingView: View {
             Text(controller.errorMessage ?? "")
         }
         .onAppear { controller.refresh() }
+        .confirmationDialog(
+            "Reset / Unpair this iPhone?",
+            isPresented: $showsResetConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Reset / Unpair", role: .destructive) {
+                controller.removeAll(confirmed: true)
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("This deletes the saved pairing files from Extra Tools and SideStore. Refreshing apps, JIT-less handoff, entitlements and Location stop working until you pair or import a file again. Nothing removes the pairing automatically.")
+        }
     }
 
     private var statusCard: some View {
@@ -190,8 +203,8 @@ struct PairingView: View {
                     }
                 }
 
-                ExtraToolsPrimaryButton(title: "Remove pairing files", systemImage: "trash", tint: .red) {
-                    controller.removeAll()
+                ExtraToolsPrimaryButton(title: "Reset / Unpair pairing files", systemImage: "trash", tint: .red) {
+                    showsResetConfirmation = true
                 }
             }
         }
@@ -216,10 +229,13 @@ struct PairingView: View {
                 Label("How pairing works here", systemImage: "info.circle")
                     .font(.subheadline.weight(.semibold))
                 Text("""
-                A pairing file is made once. After the first sideload you do not need a computer. \
-                Import the file SideStore already made, import one you keep elsewhere, or share it \
-                from another device. Extra Tools saves it where SideStore reads it, so you do not \
-                set it up twice.
+                A pairing file is made once and kept. After the first sideload you do not need a computer. \
+                Import the file SideStore already made, import one you keep elsewhere, or self-pair. Extra \
+                Tools saves it where SideStore reads it, keeps a protected mirror, and reuses the saved file \
+                for refreshes, JIT-less handoff, entitlements and Location.
+
+                Refreshing, launching or closing Extra Tools never unpairs or deletes the file. Only the \
+                Reset / Unpair button with confirmation removes it.
 
                 PairingFile_RemoteRP.plist and PairingFile_Lockdown.plist are both accepted. Keep the \
                 file private: it can pair this device. It is stored with file protection and never \

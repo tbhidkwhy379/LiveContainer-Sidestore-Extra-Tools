@@ -520,6 +520,107 @@ patch(SIDESTORE_HOOKS, 'SSReturnToLiveContainerTarget', return_button_before, re
 patch(SIDESTORE_HOOKS, 'SSInstallReturnButton(self)', my_apps_before, my_apps_after, 'SideStore My Apps return button')
 patch(SIDESTORE_HOOKS, 'ExtraToolsHandoff.plist', install_before, install_after, 'SideStore hook installation')
 
+# ------------------------------------------- persistent pairing and free groups
+#
+# Keep the saved pairing file authoritative. SideStore's isPairingReset flag
+# can stay true after an older explicit reset; if files exist, they must still
+# be found and used. Extra Tools also clears the flag when it installs a file.
+#
+# SideStore appends the team ID to custom App Group IDs. Extra Tools writes the
+# team-suffixed form group.<bundleID>.<teamID> (needed on free Apple IDs and by
+# other signers), so do not append the same team ID twice.
+
+PAIRING_MANAGER = File.join(ss, 'SideStore/Core/Pairing/PairingFileManager.swift')
+GROUP_ADJUST = File.join(ss, 'SideStore/Core/Operations/PipelineOperations/FetchProvisioningProfilesOperation.swift')
+
+has_pairing_reset_before = "        guard !UserDefaults.standard.isPairingReset else { return false }\n"
+has_pairing_reset_after = <<'SWIFT'
+        // ExtraTools: a saved pairing file always wins over a stale reset flag.
+        // Only explicit Reset / Unpair removes the files themselves.
+SWIFT
+
+fetch_pairing_reset_before = "        guard !UserDefaults.standard.isPairingReset else { return nil }\n"
+fetch_pairing_reset_after = <<'SWIFT'
+        // ExtraTools: never hide a saved pairing file because of a stale flag.
+SWIFT
+
+adjusted_group_before = <<'SWIFT'
+        return groupIdentifier + "." + team.identifier
+    }
+}
+SWIFT
+
+adjusted_group_after = <<'SWIFT'
+        // ExtraTools: Extra Tools writes group.<bundleID>.<teamID> so free
+        // Apple IDs get the correct team-scoped group. Do not append twice.
+        if groupIdentifier.hasSuffix("." + team.identifier) {
+            return groupIdentifier
+        }
+        return groupIdentifier + "." + team.identifier
+    }
+}
+SWIFT
+
+patch(PAIRING_MANAGER, 'a saved pairing file always wins',
+      has_pairing_reset_before, has_pairing_reset_after,
+      'SideStore saved pairing ignores stale reset flag')
+patch(PAIRING_MANAGER, 'never hide a saved pairing file',
+      fetch_pairing_reset_before, fetch_pairing_reset_after,
+      'SideStore fetch pairing ignores stale reset flag')
+patch(GROUP_ADJUST, 'Extra Tools writes group.<bundleID>.<teamID>',
+      adjusted_group_before, adjusted_group_after,
+      'SideStore avoids double App Group team suffix')
+
+# ------------------------------------------- Side-by-Side refresh helper
+#
+# Extra Tools calls this exported C function through dlsym after loading
+# SideStoreSupport.framework. It starts SideStore's own Refresh All Apps flow;
+# a completion notice carries any error text.
+
+SIDESTORE_SUPPORT_SWIFT = File.join(lc, 'SideStoreSupport/SideStore.swift')
+
+refresh_helper_before = <<'SWIFT'
+@available(iOS 17.0, *)
+public struct RefreshAllAppsWidgetIntent: AppIntent, ProgressReportingIntent
+SWIFT
+
+refresh_helper_after = <<'SWIFT'
+/// Extra Tools calls this through dlsym from LiveContainerSwiftUI to start
+/// SideStore's Refresh All Apps flow when the Side by Side refresh toggle is on.
+@available(iOS 17.0, *)
+@_cdecl("extra_tools_refresh_all_apps")
+public func extra_tools_refresh_all_apps() {
+    Task { @MainActor in
+        let progress = Progress(totalUnitCount: 100)
+        do {
+            try await performIntentRefresh(
+                identifier: "RefreshAllIntent",
+                mangledTypeName: "9SideStore20RefreshAllAppsIntentV",
+                intentProgress: progress
+            )
+            NotificationCenter.default.post(
+                name: Notification.Name("ExtraToolsSideStoreRefreshDidFinish"),
+                object: nil,
+                userInfo: ["error": ""]
+            )
+        } catch {
+            NotificationCenter.default.post(
+                name: Notification.Name("ExtraToolsSideStoreRefreshDidFinish"),
+                object: nil,
+                userInfo: ["error": error.localizedDescription]
+            )
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+public struct RefreshAllAppsWidgetIntent: AppIntent, ProgressReportingIntent
+SWIFT
+
+patch(SIDESTORE_SUPPORT_SWIFT, 'extra_tools_refresh_all_apps',
+      refresh_helper_before, refresh_helper_after,
+      'SideStore refresh helper for Side by Side')
+
 # ------------------------------------------- SideStore sandbox fallback
 #
 # The built-in SideStore runs inside the host app. If the signer did not grant

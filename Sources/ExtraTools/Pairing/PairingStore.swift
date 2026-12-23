@@ -12,6 +12,10 @@
 //  under its legacy file name, which it migrates at launch and which selects
 //  the pairing protocol.
 //
+//  The pairing is persistent: nothing in Extra Tools removes or overwrites it
+//  after a refresh or a successful pairing. Removal only happens when the user
+//  explicitly taps Reset / Unpair and confirms.
+//
 
 import Foundation
 
@@ -22,6 +26,8 @@ final class PairingStore {
 
     /// `AppConstants.Pairing.legacyPairingFileName` in SideStore.
     private static let legacyFileName = "ALTPairingFile.mobiledevicepairing"
+    /// SideStore's stale reset flag. A saved file always wins over it.
+    private static let sideStoreResetKey = "isPairingReset"
 
     private init() { }
 
@@ -34,6 +40,12 @@ final class PairingStore {
     /// A second copy that survives a SideStore container reset.
     var mirrorDirectory: URL {
         hostDocuments.appendingPathComponent("ExtraTools/Pairing", isDirectory: true)
+    }
+
+    /// Canonical location of the active remote pairing file in Extra Tools'
+    /// persistent mirror. Self-pairing writes here directly.
+    var remotePairingMirrorURL: URL {
+        mirrorDirectory.appendingPathComponent(PairingFileKind.remoteRP.fileName)
     }
 
     /// SideStore's Documents folder inside the LiveContainer host.
@@ -110,6 +122,12 @@ final class PairingStore {
             .first { fileManager.fileExists(atPath: $0.path) }
     }
 
+    /// The saved remote pairing file used automatically by app listing,
+    /// entitlements, location and SideStore operations.
+    var activeRemotePairingURL: URL? {
+        url(for: .remoteRP)
+    }
+
     func data(for kind: PairingFileKind) -> Data? {
         url(for: kind).flatMap { try? Data(contentsOf: $0) }
     }
@@ -117,6 +135,7 @@ final class PairingStore {
     // MARK: - Write
 
     /// Validates a file, then writes it to SideStore and to the mirror.
+    /// Called only by an explicit user action (pair, import, or Use in SideStore).
     func install(_ data: Data, kind: PairingFileKind) throws {
         guard PairingFileParser.inspect(data) != nil else {
             throw PairingFileError.notAPairingFile
@@ -131,6 +150,8 @@ final class PairingStore {
                 try write(data, to: sideStoreDocuments.appendingPathComponent(kind.fileName))
                 try write(data, to: sideStoreDocuments.appendingPathComponent(Self.legacyFileName))
             }
+            // Clear SideStore's stale reset flag so it sees the saved file.
+            UserDefaults.standard.set(false, forKey: Self.sideStoreResetKey)
         } catch let error as PairingFileError {
             throw error
         } catch {
@@ -158,10 +179,16 @@ final class PairingStore {
         guard written > 0 else {
             throw PairingFileError.notAPairingFile
         }
+        UserDefaults.standard.set(false, forKey: Self.sideStoreResetKey)
         return written
     }
 
-    func removeAll() throws {
+    /// Explicit Reset / Unpair only. Callers must pass `confirmed: true` after
+    /// the user confirms the destructive action.
+    func removeAll(confirmed: Bool) throws {
+        guard confirmed else {
+            throw PairingFileError.confirmationRequired
+        }
         let directories = [sideStoreDocuments, mirrorDirectory].compactMap { $0 }
         for name in PairingFileKind.allCases.map(\.fileName) + [Self.legacyFileName] {
             for directory in directories {
@@ -171,6 +198,7 @@ final class PairingStore {
                 }
             }
         }
+        UserDefaults.standard.set(true, forKey: Self.sideStoreResetKey)
     }
 
     // MARK: - Helpers

@@ -57,6 +57,7 @@ enum PairingFileError: LocalizedError {
     case unreadable
     case notAPairingFile
     case writeFailed(String)
+    case confirmationRequired
 
     var errorDescription: String? {
         switch self {
@@ -66,6 +67,8 @@ enum PairingFileError: LocalizedError {
             return "This file is not a pairing file. Choose a .plist, .mobiledevicepairing or .mobiledevicepair file."
         case .writeFailed(let detail):
             return "The pairing file could not be saved. \(detail)"
+        case .confirmationRequired:
+            return "The saved pairing file is kept. Tap Reset / Unpair and confirm to remove it."
         }
     }
 }

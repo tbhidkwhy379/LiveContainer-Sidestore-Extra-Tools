@@ -10,7 +10,9 @@ projects belongs to their maintainers and contributors.
 
 The only code from other sideloading projects is the `idevice` and `isideload`
 libraries, linked through `bridge/` (see the last section). Nothing is copied from
-SideInstaller or siboot.
+SideInstaller or siboot. The uploaded `tools.zip` contained only a generic Python
+adapter for an installed `siboot` package (no siboot implementation functions or
+licence); no code from it was copied and the archive was deleted before commit.
 
 ---
 
@@ -45,6 +47,9 @@ official `LiveContainer+SideStore` build.
   store is a logged no-op instead of an exception, a "Return to LiveContainer"
   button is added to every SideStore tab, and an anisette server handed over by
   Side by Side is applied.
+- `SideStoreSupport/SideStore.swift`: one exported `extra_tools_refresh_all_apps`
+  helper (`@_cdecl`) that starts SideStore's own `RefreshAllAppsIntent` flow for
+  Extra Tools' Same-Wi-Fi Side by Side refresh.
 - `LiveContainerSwiftUI/Views/Settings/LCJITLessDiagnoseView.swift` and
   `LCSettingsView.swift`: the JIT-less instant-fix section is shown. Its source
   is in `Sources/ExtraTools/JITLess/`.
@@ -77,6 +82,12 @@ upstream text differs, the build stops before it can produce a broken app.
 - `Shared/Extensions/FileManager+SharedDirectories.swift`: when no App Group
   container is available, log a warning and use a private
   `Application Support/SideStore` folder in the host sandbox.
+- `SideStore/Core/Pairing/PairingFileManager.swift`: a saved pairing file is
+  always found and used even if the stale `isPairingReset` flag is true. Only
+  the explicit Reset / Unpair UI removes files and sets that flag.
+- `SideStore/Core/Operations/PipelineOperations/FetchProvisioningProfilesOperation.swift`:
+  do not append the team ID twice when a custom App Group ID is already
+  `group.<bundleID>.<teamID>` (Extra Tools writes that form for free Apple IDs).
 
 Extra Tools reads and writes the pairing files in SideStore's own container so
 both modules share one file.
@@ -97,10 +108,28 @@ keychain code in that folder were written for this repository.
 **Design notes:**
 
 - The pairing file that Extra Tools installs is written to SideStore's Documents
-  folder inside the host, with a copy in `Documents/ExtraTools/Pairing`.
-- Apple Account material is written to the iOS Keychain only. iCloud Keychain
-  (`kSecAttrSynchronizable: true`) is tried first; on `errSecMissingEntitlement`
-  the store falls back to the local keychain and reports the change in Settings.
+  folder inside the host, with a protected persistent copy in
+  `Documents/ExtraTools/Pairing`. Self-pairing writes directly into that mirror.
+  Refreshing or closing Extra Tools never removes or overwrites it; only the
+  confirmed **Reset / Unpair** action deletes the files.
+- For the owner's account (`mine`), only the developer session token and team
+  metadata are written to the iOS Keychain (`AfterFirstUnlockThisDeviceOnly`,
+  never iCloud-synced). The raw password is never stored. The token is restored
+  at launch; Sign Out / Forget Account removes it. The Side by Side account
+  (`theirs`) stays in memory only.
+- Entitlements include LiveContainer itself (`com.kdt.livecontainer`). Free Apple
+  ID rules follow SideSign: App Groups (`group.<bundleID>.<teamID>`), Inter-App
+  Audio, get-task-allow, Increased Memory Limit, Increased Debugging Memory Limit
+  and Extended Virtual Addressing are free-supported; Game Center, HealthKit,
+  HomeKit, Multipath and Wi-Fi Info are marked paid-team only and stripped with a
+  clear result. SideStore custom entitlement files are written into the matching
+  SideStore `Apps/<resignedBundleID>/Entitlements/` folder when present.
+- Side by Side saves the peer pairing, chosen `.ipa`, installed bundle ID and
+  Same-Wi-Fi refresh preference in `Application Support/ExtraTools/SideBySide`.
+  It is removed only by the explicit "Done: remove their account and files".
+- Location downloads Apple's personalized DDI into the app cache, validates it,
+  checks for an already-mounted image before mounting, and offers Clear /
+  Re-download DDI cache recovery.
 - `Loopback.conf` is bundled in the app and exported to WireGuard through the
   share sheet.
 
@@ -109,7 +138,8 @@ keychain code in that folder were written for this repository.
 ## 4. Not included on purpose
 
 - **Alternative sideload or tunnel helper apps** — no app code or binaries.
-- **`siboot`** — excluded.
+- **`siboot`** — excluded. The uploaded `tools.zip` adapter was removed without
+  copying code.
 - **`a-Shell mini`** — excluded.
 - **`LocalDevVPN`** — not embedded. A free sideloaded Apple Account loses the
   Network Extension entitlement. The app uses **WireGuard** (App Store) with

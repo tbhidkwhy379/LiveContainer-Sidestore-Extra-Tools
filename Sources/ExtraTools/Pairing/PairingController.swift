@@ -60,10 +60,12 @@ final class PairingController: ObservableObject {
         }
     }
 
-    func removeAll() {
+    /// Removes every saved pairing file. Only call with `confirmed: true` after
+    /// the user explicitly confirms Reset / Unpair in the UI.
+    func removeAll(confirmed: Bool = false) {
         do {
-            try store.removeAll()
-            lastAction = "Pairing files removed."
+            try store.removeAll(confirmed: confirmed)
+            lastAction = "Pairing files removed (Reset / Unpair)."
             errorMessage = nil
             refresh()
         } catch {

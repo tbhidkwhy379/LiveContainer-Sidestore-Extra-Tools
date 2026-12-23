@@ -59,6 +59,7 @@ struct ExtraToolsRootView: View {
             }
             .task {
                 pairing.refresh()
+                await AppleSession.mine.restoreIfNeeded()
             }
         }
         .modifier(BridgePromptPresenter())

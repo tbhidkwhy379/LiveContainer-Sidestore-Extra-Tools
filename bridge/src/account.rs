@@ -1,18 +1,23 @@
-//! Apple ID sign-in, developer services, signing and installing.
+//! Apple ID sign-in, saved session restore, developer services, entitlements,
+//! signing and installing.
 //!
-//! Two slots: "mine" (this iPhone's owner) and "theirs" (Side by Side).
+//! Two slots: "mine" (this iPhone's owner, saved by Swift in the Keychain) and
+//! "theirs" (Side by Side, memory only). The raw password is only used for
+//! Apple's SRP sign-in and is never stored anywhere.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use isideload::anisette::remote_v3::RemoteV3AnisetteProvider;
-use isideload::auth::apple_account::{AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse};
-use isideload::dev::app_ids::AppIdsApi;
+use isideload::auth::apple_account::{AppToken, AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse};
+use isideload::dev::app_groups::AppGroupsApi;
+use isideload::dev::app_ids::{AppId, AppIdsApi};
 use isideload::dev::certificates::DevelopmentCertificate;
 use isideload::dev::developer_session::DeveloperSession;
+use isideload::dev::device_type::{DeveloperDeviceType, dev_url};
 use isideload::dev::devices::DevicesApi;
-use isideload::dev::teams::TeamsApi;
+use isideload::dev::teams::{DeveloperTeam, TeamsApi};
 use isideload::sideload::builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior};
 use isideload::sideload::install::install_app_rsd;
 use isideload::sideload::{SideloaderBuilder, TeamSelection};
@@ -22,11 +27,33 @@ use tokio::sync::Mutex;
 
 use crate::{Events, Result, device, fail, text};
 
+/// Entitlements SideSign allows on a free Apple ID team.
+/// Paid-only keys are stripped before signing instead of causing an opaque
+/// Apple signing failure.
+const FREE_ENTITLEMENTS: &[&str] = &[
+    "com.apple.security.application-groups",
+    "inter-app-audio",
+    "get-task-allow",
+    "com.apple.developer.kernel.increased-memory-limit",
+    "com.apple.developer.kernel.increased-debugging-memory-limit",
+    "com.apple.developer.kernel.extended-virtual-addressing",
+];
+
 #[derive(Clone)]
 struct Account {
     session: DeveloperSession,
     email: String,
     storage_dir: PathBuf,
+    team: DeveloperTeam,
+    team_name: String,
+    team_free: bool,
+}
+
+#[derive(Clone)]
+struct TeamInfo {
+    team_id: String,
+    name: String,
+    is_free: bool,
 }
 
 fn accounts() -> &'static Mutex<HashMap<String, Account>> {
@@ -43,19 +70,109 @@ async fn account(request: &Value) -> Result<Account> {
         .ok_or_else(|| "sign in with the Apple ID first".to_string())
 }
 
+fn free_entitlement(key: &str) -> bool {
+    FREE_ENTITLEMENTS.contains(&key)
+}
+
+fn free_reason(key: &str) -> String {
+    format!(
+        "{key} is not supported by Apple on a free Apple ID account. \
+         It needs a paid developer team and was stripped from this operation."
+    )
+}
+
+async fn anisette(request: &Value, storage_dir: &PathBuf) -> Result<RemoteV3AnisetteProvider> {
+    std::fs::create_dir_all(storage_dir).map_err(fail("storage folder"))?;
+    RemoteV3AnisetteProvider::new(
+        text(request, "anisette_url")?,
+        Box::new(FsStorage::new(storage_dir.clone())),
+        "0".to_string(),
+    )
+    .map_err(fail("anisette"))
+}
+
+async fn first_team(session: &mut DeveloperSession) -> Result<DeveloperTeam> {
+    session
+        .list_teams()
+        .await
+        .map_err(fail("list teams"))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "this Apple ID has no developer team".to_string())
+}
+
+fn fallback_team_free(team: &DeveloperTeam) -> bool {
+    team.r#type
+        .as_deref()
+        .map(|kind| {
+            let lower = kind.to_lowercase();
+            lower == "free" || lower == "individual"
+        })
+        .unwrap_or(false)
+}
+
+/// Reads listTeams directly so free teams are recognised the same way SideSign
+/// does: an Individual team with one "free" membership is a free Apple ID.
+async fn team_info(session: &mut DeveloperSession, fallback: &DeveloperTeam) -> TeamInfo {
+    let mut info = TeamInfo {
+        team_id: fallback.team_id.clone(),
+        name: fallback.name.clone().unwrap_or_default(),
+        is_free: fallback_team_free(fallback),
+    };
+
+    let Ok(response) = session
+        .send_dev_request_no_response(&dev_url("listTeams", DeveloperDeviceType::Any), None)
+        .await
+    else {
+        return info;
+    };
+    let Some(entries) = response.get("teams").and_then(|value| value.as_array()) else {
+        return info;
+    };
+    let Some(entry) = entries
+        .iter()
+        .filter_map(|value| value.as_dictionary())
+        .find(|team| {
+            team.get("teamId").and_then(|value| value.as_string()) == Some(fallback.team_id.as_str())
+        })
+    else {
+        return info;
+    };
+
+    if let Some(name) = entry.get("name").and_then(|value| value.as_string()) {
+        info.name = name.to_string();
+    }
+    let kind = entry
+        .get("type")
+        .and_then(|value| value.as_string())
+        .unwrap_or("");
+    let memberships: Vec<String> = entry
+        .get("memberships")
+        .and_then(|value| value.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|value| value.as_dictionary())
+                .filter_map(|membership| membership.get("name").and_then(|v| v.as_string()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_free_membership = memberships.len() == 1
+        && memberships[0].to_lowercase().contains("free");
+    info.is_free = kind.eq_ignore_ascii_case("free")
+        || (kind.eq_ignore_ascii_case("Individual") && has_free_membership)
+        || (!kind.eq_ignore_ascii_case("Company/Organization")
+            && !kind.eq_ignore_ascii_case("Organization")
+            && has_free_membership);
+    info
+}
+
 pub async fn sign_in(request: &Value, events: Events) -> Result<Value> {
     let slot = text(request, "slot")?.to_string();
     let email = text(request, "email")?.to_string();
     let password = text(request, "password")?;
     let storage_dir = PathBuf::from(text(request, "storage_dir")?);
-    std::fs::create_dir_all(&storage_dir).map_err(fail("storage folder"))?;
-
-    let anisette = RemoteV3AnisetteProvider::new(
-        text(request, "anisette_url")?,
-        Box::new(FsStorage::new(storage_dir.clone())),
-        "0".to_string(),
-    )
-    .map_err(fail("anisette"))?;
+    let anisette = anisette(request, &storage_dir).await?;
 
     let code_events = events.clone();
     let two_factor = move |params: TwoFactorCallbackParams| {
@@ -89,16 +206,103 @@ pub async fn sign_in(request: &Value, events: Events) -> Result<Value> {
         .login(password, two_factor)
         .await
         .map_err(fail("Apple sign-in"))?;
-    let mut session = DeveloperSession::from_account(&mut apple)
+    let token = apple
+        .get_app_token("xcode.auth")
         .await
-        .map_err(fail("developer services"))?;
+        .map_err(fail("get the developer session token"))?;
+    let adsid = apple
+        .spd
+        .as_ref()
+        .and_then(|spd| spd.get("adsid"))
+        .and_then(|value| value.as_string())
+        .map(str::to_string)
+        .ok_or_else(|| "Apple sign-in did not return an account identifier".to_string())?;
+
+    let mut session = DeveloperSession::new(
+        token.clone(),
+        adsid.clone(),
+        apple.grandslam_client.clone(),
+        apple.anisette_generator.clone(),
+    );
     let team = first_team(&mut session).await?;
+    let info = team_info(&mut session, &team).await;
 
     accounts().lock().await.insert(
         slot,
-        Account { session, email: email.clone(), storage_dir },
+        Account {
+            session,
+            email: email.clone(),
+            storage_dir,
+            team,
+            team_name: info.name.clone(),
+            team_free: info.is_free,
+        },
     );
-    Ok(json!({ "email": email, "team_id": team.team_id }))
+
+    Ok(json!({
+        "email": email,
+        "team_id": info.team_id,
+        "team_name": info.name,
+        "is_free": info.is_free,
+        "session": {
+            "adsid": adsid,
+            "token": token.token,
+            "duration": token.duration,
+            "expiry": token.expiry,
+        }
+    }))
+}
+
+/// Rebuilds the developer session from a token saved in the iOS Keychain.
+/// No password is needed or accepted here.
+pub async fn restore_session(request: &Value) -> Result<Value> {
+    let slot = text(request, "slot")?.to_string();
+    let email = text(request, "email")?.to_string();
+    let adsid = text(request, "adsid")?.to_string();
+    let token = text(request, "token")?.to_string();
+    let duration = request["duration"].as_u64().unwrap_or(0);
+    let expiry = request["expiry"].as_u64().unwrap_or(0);
+    let storage_dir = PathBuf::from(text(request, "storage_dir")?);
+    let anisette = anisette(request, &storage_dir).await?;
+
+    let apple = AppleAccount::builder(&email)
+        .anisette_provider(anisette)
+        .build()
+        .await
+        .map_err(fail("restore Apple session"))?;
+    let mut session = DeveloperSession::new(
+        AppToken {
+            token,
+            duration,
+            expiry,
+        },
+        adsid,
+        apple.grandslam_client.clone(),
+        apple.anisette_generator.clone(),
+    );
+
+    let team = first_team(&mut session)
+        .await
+        .map_err(|error| format!("{error}. The saved session may have expired; sign in again."))?;
+    let info = team_info(&mut session, &team).await;
+    accounts().lock().await.insert(
+        slot,
+        Account {
+            session,
+            email: email.clone(),
+            storage_dir,
+            team,
+            team_name: info.name.clone(),
+            team_free: info.is_free,
+        },
+    );
+
+    Ok(json!({
+        "email": email,
+        "team_id": info.team_id,
+        "team_name": info.name,
+        "is_free": info.is_free,
+    }))
 }
 
 pub async fn sign_out(request: &Value) -> Result<Value> {
@@ -106,30 +310,41 @@ pub async fn sign_out(request: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
-async fn first_team(session: &mut DeveloperSession) -> Result<isideload::dev::teams::DeveloperTeam> {
-    session
-        .list_teams()
-        .await
-        .map_err(fail("list teams"))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "this Apple ID has no developer team".to_string())
-}
-
 /// Signs `ipa_path` for the paired iPhone, installs it over the tunnel and
-/// hands it the pairing file.
+/// hands it the pairing file. Unsupported free-account entitlements are
+/// stripped and reported in `entitlement_report`.
 pub async fn install(request: &Value, events: Events) -> Result<Value> {
     let account = account(request).await?;
     let ipa = PathBuf::from(text(request, "ipa_path")?);
     let pairing_path = text(request, "pairing_path")?;
-    let more_memory = request["increased_memory"].as_bool().unwrap_or(false);
+    let requested: Vec<String> = request["entitlements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let more_memory = request["increased_memory"].as_bool().unwrap_or(false)
+        || requested
+            .iter()
+            .any(|key| key == "com.apple.developer.kernel.increased-memory-limit");
+
+    let mut unsupported: Vec<Value> = Vec::new();
+    let mut accepted: Vec<String> = Vec::new();
+    for key in &requested {
+        if account.team_free && !free_entitlement(key) {
+            unsupported.push(json!({ "key": key, "reason": free_reason(key) }));
+        } else {
+            accepted.push(key.clone());
+        }
+    }
 
     events.progress("Connecting to the iPhone", 0.02);
     let mut tunnel = device::tunnel(text(request, "host")?, pairing_path).await?;
     let udid = tunnel.property("UniqueDeviceID")?;
 
     let mut session = account.session.clone();
-    let team = first_team(&mut session).await?;
+    let team = account.team.clone();
     session
         .ensure_device_registered(&team, "iPhone", &udid, None)
         .await
@@ -187,7 +402,17 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
             Some(&udid),
         )
         .await
-        .map_err(fail("sign"))?;
+        .map_err(|error| {
+            if account.team_free {
+                format!(
+                    "sign: {error}\n\
+                     This is a free Apple ID. Paid-only entitlements are stripped before signing; \
+                     if this mentions an entitlement, turn it off on the Entitlements page."
+                )
+            } else {
+                format!("sign: {error}")
+            }
+        })?;
 
     let bundle_id = plist::from_file::<_, plist::Dictionary>(signed.join("Info.plist"))
         .ok()
@@ -232,14 +457,24 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
         }
     }
 
-    Ok(json!({ "bundle_id": bundle_id, "pairing_handoff": handoff }))
+    Ok(json!({
+        "bundle_id": bundle_id,
+        "pairing_handoff": handoff,
+        "entitlement_report": {
+            "accepted": accepted,
+            "unsupported": unsupported,
+            "note": "App Groups and Increased Memory Limit are registered on the App ID during signing. \
+                     Paid-only entitlements are stripped on free Apple IDs."
+        }
+    }))
 }
 
 /// Turns on Increased Memory Limit for App IDs that already exist. Apple allows
 /// this for free accounts. The app gets it at its next re-sign (refresh).
 pub async fn enable_memory(request: &Value) -> Result<Value> {
-    let mut session = account(request).await?.session;
-    let team = first_team(&mut session).await?;
+    let account = account(request).await?;
+    let mut session = account.session.clone();
+    let team = account.team.clone();
     let known = session
         .list_app_ids(&team, None)
         .await
@@ -258,4 +493,172 @@ pub async fn enable_memory(request: &Value) -> Result<Value> {
         report.push(json!({ "bundle_id": wanted, "outcome": outcome }));
     }
     Ok(Value::Array(report))
+}
+
+async fn enable_feature(
+    session: &mut DeveloperSession,
+    team: &DeveloperTeam,
+    app_id: &mut AppId,
+    feature: &str,
+) -> Result<()> {
+    let mut body = plist::Dictionary::new();
+    body.insert(feature.into(), plist::Value::Boolean(true));
+    let updated = session
+        .update_app_id(team, app_id, body, None)
+        .await
+        .map_err(fail("update App ID capability"))?;
+    *app_id = updated;
+    Ok(())
+}
+
+async fn apply_key(
+    session: &mut DeveloperSession,
+    team: &DeveloperTeam,
+    app_id: &mut AppId,
+    bundle_id: &str,
+    key: &str,
+) -> Result<String> {
+    match key {
+        "com.apple.security.application-groups" => {
+            let group_identifier = format!("group.{bundle_id}.{}", team.team_id);
+            let has_feature = app_id
+                .features
+                .get("APG3427HIY")
+                .and_then(|value| value.as_boolean())
+                .unwrap_or(false);
+            if !has_feature {
+                enable_feature(session, team, app_id, "APG3427HIY")
+                    .await
+                    .map_err(fail("enable App Groups on the App ID"))?;
+            }
+            let group_name = if app_id.name.is_empty() {
+                bundle_id.to_string()
+            } else {
+                app_id.name.clone()
+            };
+            let group = session
+                .ensure_app_group(team, &group_name, &group_identifier, None)
+                .await
+                .map_err(fail("register the App Group"))?;
+            session
+                .assign_app_group(team, &group, app_id, None)
+                .await
+                .map_err(fail("assign the App Group"))?;
+            Ok(format!("assigned App Group {group_identifier}"))
+        }
+        "com.apple.developer.kernel.increased-memory-limit" => {
+            session
+                .add_increased_memory_limit(team, app_id)
+                .await
+                .map_err(fail("enable Increased Memory Limit"))?;
+            Ok("enabled Increased Memory Limit on the App ID; refresh or re-sign the app".to_string())
+        }
+        "com.apple.developer.kernel.increased-debugging-memory-limit" => {
+            enable_feature(session, team, app_id, "increasedDebuggingMemoryLimit").await?;
+            Ok("enabled Increased Debugging Memory Limit on the App ID".to_string())
+        }
+        "com.apple.developer.kernel.extended-virtual-addressing" => {
+            enable_feature(session, team, app_id, "extendedVirtualAddressing").await?;
+            Ok("enabled Extended Virtual Addressing on the App ID".to_string())
+        }
+        "inter-app-audio" => {
+            enable_feature(session, team, app_id, "IAD53UNK2F").await?;
+            Ok("enabled Inter-App Audio on the App ID".to_string())
+        }
+        "get-task-allow" => Ok(
+            "included by the development provisioning profile when the app is signed".to_string(),
+        ),
+        "com.apple.developer.game-center" | "game-center" => {
+            enable_feature(session, team, app_id, "gameCenter").await?;
+            Ok("enabled Game Center on the App ID".to_string())
+        }
+        "com.apple.developer.networking.multipath" => {
+            enable_feature(session, team, app_id, "multipath").await?;
+            Ok("enabled Multipath Networking on the App ID".to_string())
+        }
+        "com.apple.developer.networking.wifi-info" => {
+            enable_feature(session, team, app_id, "accessWiFiInformation").await?;
+            Ok("enabled Wi-Fi Info on the App ID".to_string())
+        }
+        _ => Err(format!(
+            "{key} needs Apple's developer portal capability settings; \
+             it is kept in the saved .entitlements file for signing"
+        )),
+    }
+}
+
+/// Applies chosen entitlements to existing App IDs. Free accounts skip or
+/// clearly report paid-only keys. Returns one outcome per app and key.
+pub async fn apply_entitlements(request: &Value) -> Result<Value> {
+    let account = account(request).await?;
+    let mut session = account.session.clone();
+    let team = account.team.clone();
+    let keys: Vec<String> = request["keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let bundle_ids: Vec<String> = request["bundle_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    if keys.is_empty() {
+        return Err("turn on at least one capability first".to_string());
+    }
+    if bundle_ids.is_empty() {
+        return Err("select at least one app first".to_string());
+    }
+
+    let known = session
+        .list_app_ids(&team, None)
+        .await
+        .map_err(fail("list App IDs"))?
+        .app_ids;
+    let mut outcomes = Vec::new();
+    for bundle_id in &bundle_ids {
+        let Some(mut app_id) = known.iter().find(|id| id.identifier == *bundle_id).cloned() else {
+            outcomes.push(json!({
+                "bundle_id": bundle_id,
+                "key": "*",
+                "status": "skipped",
+                "detail": "No App ID for this app under the signed-in Apple ID yet. Install or refresh it once, then apply."
+            }));
+            continue;
+        };
+        for key in &keys {
+            if account.team_free && !free_entitlement(key) {
+                outcomes.push(json!({
+                    "bundle_id": bundle_id,
+                    "key": key,
+                    "status": "unsupported",
+                    "detail": free_reason(key)
+                }));
+                continue;
+            }
+            match apply_key(&mut session, &team, &mut app_id, bundle_id, key).await {
+                Ok(detail) => outcomes.push(json!({
+                    "bundle_id": bundle_id,
+                    "key": key,
+                    "status": "applied",
+                    "detail": detail
+                })),
+                Err(error) => outcomes.push(json!({
+                    "bundle_id": bundle_id,
+                    "key": key,
+                    "status": "failed",
+                    "detail": if account.team_free {
+                        format!("{error} (free Apple ID accounts may not support this capability)")
+                    } else {
+                        error
+                    }
+                })),
+            }
+        }
+    }
+    Ok(Value::Array(outcomes))
 }

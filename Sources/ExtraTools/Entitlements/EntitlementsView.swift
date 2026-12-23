@@ -28,8 +28,11 @@ struct EntitlementsView: View {
     @State private var standaloneApps: [StandaloneApp] = []
     @State private var targetApps: Set<String> = []
     @State private var savedText: String?
+    @State private var applyText: String?
     @State private var appsStatus: String?
     @State private var isLoadingApps = false
+    @State private var isApplying = false
+    @ObservedObject private var account = AppleSession.mine
 
     private var chosenApps: [StandaloneApp] {
         standaloneApps.filter { targetApps.contains($0.bundleID) }
@@ -96,7 +99,7 @@ struct EntitlementsView: View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Standalone apps on this iPhone")
+                    Text("Apps on this iPhone")
                         .font(ExtraToolsTheme.titleFont())
                     Spacer(minLength: 8)
                     ExtraToolsStatusPill(
@@ -107,7 +110,7 @@ struct EntitlementsView: View {
                 }
 
                 if standaloneApps.isEmpty {
-                    Text("No standalone sideloaded app found. Apps inside LiveContainer are not listed: they do not get custom entitlements. Install an app directly on the phone with Side by Side or SideStore, then tap Refresh.")
+                    Text("No standalone sideloaded app found yet. LiveContainer itself (com.kdt.livecontainer) is included alongside apps installed directly on this iPhone. Apps that run inside LiveContainer are not listed. Install an app directly on the phone with Side by Side or SideStore, then tap Refresh.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -192,6 +195,18 @@ struct EntitlementsView: View {
                     ExtraToolsStatusPill(text: "\(selected.count) on", systemImage: "switch.2", tint: .purple)
                 }
 
+                if account.isFreeTeam {
+                    Text("Signed in with a free Apple ID. Paid-only capabilities are disabled here and stripped from saves and applies; Apple never receives them.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if !account.hasActiveSession && !account.isRestoring {
+                    Text("Sign in to Your Apple ID to mark paid-only capabilities as unavailable for a free account.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 ForEach(EntitlementCatalog.groups, id: \.self) { group in
                     VStack(alignment: .leading, spacing: 10) {
                         Text(group.uppercased())
@@ -262,14 +277,17 @@ struct EntitlementsView: View {
                     .font(.subheadline.weight(.semibold))
 
                 Text("""
-                Free Apple ID: Game Center, HealthKit, HomeKit, multipath networking, Wi-Fi info \
-                and Increased Memory Limit. Turn the memory limit on above, then refresh the app.
+                Free Apple ID: App Groups (mapped to group.<bundleID>.<teamID>), Inter-App Audio, \
+                get-task-allow, Increased Memory Limit, Increased Debugging Memory Limit and Extended \
+                Virtual Addressing. Increased Memory Limit is enabled on the App ID and works on free \
+                accounts; turn it on above, then refresh the app.
 
-                Paid developer account: the debugging memory limit and extended virtual addressing \
-                need a paid team and a profile that includes them.
+                Paid developer team only: Game Center, HealthKit, HomeKit, Multipath Networking and \
+                Wi-Fi Info. On a free account these keys are disabled/stripped and reported clearly \
+                instead of causing an opaque signing failure.
 
-                A .entitlements file only records what you want. It does not sign an app, and a \
-                signer drops any key the profile does not allow.
+                A .entitlements file records what you want. SideStore refresh applies it when the app \
+                is in its Apps folder; Apply to selected App IDs changes the App ID capabilities now.
                 """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -299,6 +317,15 @@ struct EntitlementsView: View {
                 }
 
                 ExtraToolsPrimaryButton(
+                    title: isApplying ? "Applying…" : "Apply to selected App IDs",
+                    systemImage: "checkmark.seal",
+                    tint: .green,
+                    isEnabled: account.hasActiveSession && !selected.isEmpty && !targetApps.isEmpty && !isApplying
+                ) {
+                    Task { await applyEntitlements() }
+                }
+
+                ExtraToolsPrimaryButton(
                     title: "Share one .entitlements file",
                     systemImage: "square.and.arrow.up",
                     tint: .indigo,
@@ -313,8 +340,15 @@ struct EntitlementsView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let applyText {
+                    Text(applyText)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
-                Text("A standalone app keeps its old rights until it is signed again with this file. Extra Tools writes the file and does not sign apps. Apps inside LiveContainer are not changed.")
+                Text("A standalone app keeps its old rights until it is signed again with this file. When SideStore has the app in its Apps folder, Extra Tools also writes the custom entitlements file SideStore reads at the next refresh. Apply to selected App IDs turns on App Groups, Increased Memory Limit, Inter-App Audio and the other App ID capabilities Apple allows; paid-only keys are stripped with a clear result on a free Apple ID. Apps inside LiveContainer are not changed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -331,15 +365,23 @@ struct EntitlementsView: View {
         }
         let paid = selected.filter { EntitlementCatalog.capability(forKey: $0)?.needsPaidTeam == true }.count
         let free = selected.count - paid
-        return "\(selected.count) key\(selected.count == 1 ? "" : "s") for \(targetApps.count) app\(targetApps.count == 1 ? "" : "s"): \(free) work on a free Apple ID, \(paid) need a paid developer team."
+        var summary = "\(selected.count) key\(selected.count == 1 ? "" : "s") for \(targetApps.count) app\(targetApps.count == 1 ? "" : "s"): \(free) work on a free Apple ID, \(paid) need a paid developer team."
+        if account.isFreeTeam && paid > 0 {
+            summary += " You are signed in with a free Apple ID, so \(paid) paid-only key\(paid == 1 ? "" : "s") will be stripped."
+        } else if !account.hasActiveSession && !account.isRestoring {
+            summary += " Sign in to see which keys your account supports."
+        }
+        return summary
     }
 
     // MARK: - Rows
 
     private func capabilityRow(_ capability: EntitlementCapability) -> some View {
-        Toggle(isOn: Binding(
+        let unsupportedOnFree = account.isFreeTeam && capability.needsPaidTeam
+        return Toggle(isOn: Binding(
             get: { selected.contains(capability.key) },
             set: { isOn in
+                guard !unsupportedOnFree else { return }
                 if isOn {
                     selected.insert(capability.key)
                 } else {
@@ -351,7 +393,7 @@ struct EntitlementsView: View {
                 HStack(spacing: 6) {
                     Text(capability.title)
                         .font(.subheadline.weight(.medium))
-                    Text(capability.needsPaidTeam ? "paid team" : "free Apple ID")
+                    Text(capability.availabilityLabel)
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -360,6 +402,14 @@ struct EntitlementsView: View {
                             in: Capsule()
                         )
                         .foregroundStyle(capability.needsPaidTeam ? .orange : .green)
+                    if unsupportedOnFree {
+                        Text("unsupported on free Apple ID")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.red.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.red)
+                    }
                 }
                 Text(capability.detail)
                     .font(.caption)
@@ -371,6 +421,8 @@ struct EntitlementsView: View {
             }
         }
         .tint(.purple)
+        .disabled(unsupportedOnFree)
+        .opacity(unsupportedOnFree ? 0.65 : 1)
     }
 
     // MARK: - Actions
@@ -411,10 +463,27 @@ struct EntitlementsView: View {
 
     private func saveForApps() {
         do {
-            let urls = try EntitlementsStore.save(keys: selected, for: chosenApps)
-            savedText = "Saved \(urls.count) file\(urls.count == 1 ? "" : "s") in Documents/ExtraTools/Entitlements."
+            let outcome = try EntitlementsStore.save(
+                keys: selected,
+                for: chosenApps,
+                teamID: account.teamID,
+                freeTeam: account.isFreeTeam
+            )
+            var lines = ["Saved \(outcome.urls.count) file\(outcome.urls.count == 1 ? "" : "s") in Documents/ExtraTools/Entitlements."]
+            if !outcome.sideStoreURLs.isEmpty {
+                lines.append("Synced \(outcome.sideStoreURLs.count) custom entitlement file\(outcome.sideStoreURLs.count == 1 ? "" : "s") into SideStore's Apps folder for the next refresh.")
+            } else {
+                lines.append("SideStore's Apps folder has no matching app entry yet; the .entitlements file is saved in Extra Tools.")
+            }
+            if !outcome.stripped.isEmpty {
+                lines.append("Stripped for a free Apple ID: \(outcome.stripped.joined(separator: ", ")).")
+            }
+            if let teamID = outcome.usedTeamID, selected.contains("com.apple.security.application-groups") {
+                lines.append("App Groups use the team ID \(teamID).")
+            }
+            savedText = lines.joined(separator: "\n")
             errorMessage = nil
-            if let first = urls.first {
+            if let first = outcome.urls.first {
                 exported = ExtraToolsExportedProfile(url: first)
             }
         } catch {
@@ -422,9 +491,41 @@ struct EntitlementsView: View {
         }
     }
 
+    @MainActor
+    private func applyEntitlements() async {
+        guard !isApplying else { return }
+        isApplying = true
+        defer { isApplying = false }
+        applyText = nil
+        do {
+            let result = try await Bridge.run([
+                "op": "apply_entitlements",
+                "slot": account.slot,
+                "bundle_ids": Array(targetApps).sorted(),
+                "keys": Array(selected).sorted(),
+            ])
+            let entries = result as? [[String: Any]] ?? []
+            let lines = entries.map { entry -> String in
+                let app = entry["bundle_id"] as? String ?? ""
+                let key = entry["key"] as? String ?? ""
+                let status = entry["status"] as? String ?? ""
+                let detail = entry["detail"] as? String ?? ""
+                return "\(app) [\(key)] \(status): \(detail)"
+            }
+            applyText = (lines + ["Now refresh or sign the selected apps again so their profiles pick up the changes."])
+                .joined(separator: "\n")
+        } catch {
+            applyText = error.localizedDescription
+        }
+    }
+
     private func export() {
         do {
-            let url = try EntitlementCatalog.export(keys: selected)
+            let url = try EntitlementCatalog.export(
+                keys: selected,
+                teamID: account.teamID,
+                freeTeam: account.isFreeTeam
+            )
             exported = ExtraToolsExportedProfile(url: url)
         } catch {
             errorMessage = error.localizedDescription
