@@ -7,7 +7,7 @@
 //
 //  The user picks how this device reaches SideStore's loopback server:
 //  WireGuard with the bundled Loopback.conf, or a LocalDevVPN app they already
-//  installed. The choice drives the text on Side by Side, Pairing and Location.
+//  installed. The choice drives the text on Settings and Pairing.
 //  LocalDevVPN is never bundled in this .ipa.
 //
 
@@ -62,23 +62,10 @@ enum VPNMode: String, CaseIterable, Identifiable {
             return [
                 "Open the LocalDevVPN app you already installed.",
                 "Turn its tunnel on and keep it on.",
-                "Return here and tap Check tunnel.",
+                "In Extra Tools, open Location and tap Check tunnel.",
                 "Extra Tools does not bundle LocalDevVPN; it only uses the tunnel you installed.",
             ]
         }
-    }
-
-    var pairingHint: String {
-        switch self {
-        case .wireGuard:
-            return "SideStore needs the WireGuard tunnel and EMProxy on for pairing and refresh."
-        case .localDevVPN:
-            return "SideStore uses the tunnel from your LocalDevVPN app for pairing and refresh."
-        }
-    }
-
-    static var current: VPNMode {
-        VPNMode(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .wireGuard
     }
 }
 

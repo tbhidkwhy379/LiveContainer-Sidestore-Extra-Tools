@@ -22,7 +22,7 @@ jobs:
   build:
     name: Build unsigned .ipa
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -55,6 +55,11 @@ jobs:
             exit "$status"
           fi
 
+      - name: Add the Rust iOS target
+        run: |
+          rustup target add aarch64-apple-ios
+          rustc --version
+
       - name: Build and package
         run: bash scripts/build-ipa.sh
 
@@ -77,6 +82,7 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/Loopback.conf"
           check_entry "Payload/$HOST_NAME.app/SideStore.conf"
           check_entry "Payload/$HOST_NAME.app/Frameworks/"
+          check_entry "Payload/$HOST_NAME.app/Frameworks/ExtraToolsBridge.dylib"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerShared.framework/LiveContainerShared"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
           check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/SideStore"
@@ -108,7 +114,7 @@ jobs:
           # The host must answer the SideStore URL scheme and name the app
           # group, or the embedded store cannot start.
           plist="$(unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Info.plist" | strings)"
-          if printf '%s' "$plist" | grep -q "sidestore-com.kdt.livecontainer"; then
+          if printf '%s' "$plist" | grep -q "sidestore-com.kdt.livecontainer.extra"; then
             echo "ok: SideStore URL scheme in Info.plist"
           else
             echo "::error title=ipa-check::no SideStore URL scheme in Info.plist"
@@ -128,7 +134,7 @@ jobs:
         run: |
           # One annotation tells which step stopped the build, because the log
           # itself needs a GitHub sign-in to read.
-          for f in fetch.log build/integrate.log build/xcodebuild.log; do
+          for f in fetch.log build/integrate.log build/xcodebuild.log build/bridge.log; do
             if [ -f "$f" ]; then
               echo "::error title=diagnostics::$f has $(wc -l < "$f") lines; last: $(tail -n 1 "$f")"
             else
@@ -176,9 +182,9 @@ jobs:
             SideStore `LiveContainerSupport`). Extra Tools is original code in
             this repository, licensed AGPL-3.0.
 
-            **Functions:** Side by Side (send an `.ipa` to a nearby iPhone),
+            **Functions:** Side by Side (sign and install on a nearby iPhone),
             Pairing (one pairing file for the host and SideStore), Entitlements
-            (extra memory, Game Center and more), Location (map pin, coordinates
+            (including Increased Memory Limit), Location (simulate, coordinates
             and GPX export). Plus WireGuard `Loopback.conf` export in Extra
             Tools settings.
 

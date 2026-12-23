@@ -14,7 +14,7 @@ struct ExtraToolsSettingsView: View {
 
     @AppStorage(VPNMode.storageKey) private var vpnMode = VPNMode.wireGuard.rawValue
 
-    @State private var storageStatus = SecureAccountStore.shared.status
+    @AppStorage(AppleSession.anisetteKey) private var anisetteURL = AppleSession.defaultAnisetteURL
     @State private var exported: ExtraToolsExportedProfile?
     @State private var errorMessage: String?
     @State private var lastExport: String? = WireGuardExport.lastExportText
@@ -27,7 +27,7 @@ struct ExtraToolsSettingsView: View {
         NavigationStack {
             Form {
                 tunnelSection
-                storageSection
+                accountSection
                 pairingSection
                 aboutMeSection
                 aboutSection
@@ -41,7 +41,6 @@ struct ExtraToolsSettingsView: View {
             }
             .onAppear {
                 pairing.refresh()
-                storageStatus = SecureAccountStore.shared.probe()
             }
             .sheet(item: $exported) { item in
                 ExtraToolsShareSheet(items: [item.url])
@@ -104,33 +103,22 @@ struct ExtraToolsSettingsView: View {
         } footer: {
             Text(mode == .wireGuard
                  ? "Turn on EMProxy (WireGuard) Server in SideStore, import the profile in the WireGuard app, and keep the tunnel on."
-                 : "Extra Tools does not bundle LocalDevVPN. Open the app you already installed and keep its tunnel on. Side by Side and Pairing change their steps to match.")
+                 : "Extra Tools does not bundle LocalDevVPN. Open the app you already installed and keep its tunnel on. Pairing changes its steps to match.")
         }
     }
 
-    // MARK: - Storage
+    // MARK: - Apple Account
 
-    private var storageSection: some View {
+    private var accountSection: some View {
         Section {
-            LabeledContent("Keychain mode", value: storageStatus.mode.title)
-
-            if let reason = storageStatus.reason {
-                Text(reason)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Apple Account material is written to iCloud Keychain. It is never stored in a file or in UserDefaults.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Button("Check again") {
-                storageStatus = SecureAccountStore.shared.probe()
-            }
+            TextField("Anisette server", text: $anisetteURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
         } header: {
-            Text("Sign-in storage")
+            Text("Apple Account")
         } footer: {
-            Text("A free sideloaded Apple Account often loses the iCloud Keychain entitlement. Extra Tools then keeps credentials in the local encrypted keychain instead, and says so here.")
+            Text("Signing happens on this iPhone. Your password is sent only as part of Apple's sign-in and is not saved; the session is forgotten when the app closes. A signing key and anisette state are kept in this app's private folder. The anisette server receives device identifiers, never your Apple ID or password. For Side by Side, the other person's files are deleted when you tap Done.")
         }
     }
 
@@ -165,7 +153,7 @@ struct ExtraToolsSettingsView: View {
         } header: {
             Text("About me")
         } footer: {
-            Text("This repository, the host and Extra Tools are licensed AGPL-3.0. The original LiveContainer and SideStore notices are kept unchanged in /Licenses/. SideStore is built from the pinned source (stable releases only) and embedded in this .ipa; Extra Tools is original code in the same repository.")
+            Text("This repository, the host and Extra Tools are licensed AGPL-3.0. The original LiveContainer and SideStore notices are kept unchanged in /Licenses/. SideStore is built from a pinned source commit and embedded in this .ipa; Extra Tools is original code in the same repository.")
         }
     }
 

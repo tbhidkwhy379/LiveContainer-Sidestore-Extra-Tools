@@ -8,7 +8,8 @@
 //  Pick the sideloaded apps this host contains, turn on the capabilities they
 //  should ask for, and save one `.entitlements` file per app. The UI marks
 //  which keys work with a free Apple ID and which need a paid developer team.
-//  Extra Tools writes the files; it does not sign apps.
+//  Exporting a file does not sign anything. Increased
+//  Memory Limit is turned on for real by DeviceAppsCard.
 //
 
 import SwiftUI
@@ -36,6 +37,7 @@ struct EntitlementsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 ExtraToolsToolHeader(tool: .entitlements)
 
+                DeviceAppsCard()
                 appsCard
                 if let report {
                     importedCard(report)
@@ -91,7 +93,7 @@ struct EntitlementsView: View {
         ExtraToolsCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Sideloaded apps")
+                    Text("Apps inside LiveContainer")
                         .font(ExtraToolsTheme.titleFont())
                     Spacer(minLength: 8)
                     ExtraToolsStatusPill(
@@ -246,16 +248,14 @@ struct EntitlementsView: View {
                     .font(.subheadline.weight(.semibold))
 
                 Text("""
-                Free Apple ID: the profile allows a small set of keys, such as Game Center, \
-                HealthKit, HomeKit, multipath networking and Wi-Fi info. The app must still be \
-                signed again with the new file, and the profile must list the key.
+                Free Apple ID: Game Center, HealthKit, HomeKit, multipath networking, Wi-Fi info \
+                and Increased Memory Limit. Turn the memory limit on above, then refresh the app.
 
-                Paid developer account: keys such as Increased Memory Limit, the debugging \
-                memory limit and extended virtual addressing need a paid team and a profile \
-                that includes them. A free profile drops them at signing time.
+                Paid developer account: the debugging memory limit and extended virtual addressing \
+                need a paid team and a profile that includes them.
 
-                Extra Tools writes the .entitlements file for the selected apps. It does not \
-                sign apps and cannot add a key that your profile does not allow.
+                A .entitlements file only records what you want. It does not sign an app, and a \
+                signer drops any key the profile does not allow.
                 """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)

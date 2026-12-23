@@ -5,24 +5,23 @@
 Builds one unsigned iOS `.ipa` (`UnifiedSideloadHost.ipa`): upstream LiveContainer
 with SideStore embedded, plus **Extra Tools**, this repo's own SwiftUI tab.
 Upstream code is fetched at pinned commits at build time and never committed.
-AGPL-3.0. Bundle ID `com.kdt.livecontainer`.
+AGPL-3.0. Bundle ID `com.kdt.livecontainer.extra`.
 
 ## Structure
 
 ```
-Configs/            pins.env (upstream SHAs), Host.xcconfig, Loopback.conf, SideStore.conf
-Sources/ExtraTools/ the only original app code
-  FunctionMenu/     tab root and the four-tool enum
-  Design/           shared cards, buttons, colours
-  SideBySide/       Bonjour discovery, port scan, .ipa upload, tunnel probe
-  Pairing/          pairing file parser, store, view
-  Entitlements/     capability catalog, profile import, per-app export
-  Location/         map, presets, GPX (no real location spoofing)
-  Settings/         VPN mode, WireGuard export, settings sheet
-  Security/         keychain wrapper
+Configs/            pins.env (upstream SHAs), Host.xcconfig, WireGuard profiles
+Sources/ExtraTools/ original SwiftUI code
+  Bridge/           dylib loader, Apple sign-in, prompts, PIN pairing
+  SideBySide/       set up another iPhone; loopback tunnel probe
+  Pairing/          parser, store, view
+  Entitlements/     installed apps + memory limit, profile export
+  Location/         map, GPX, simulated location
+  FunctionMenu/, Design/, Settings/
 Sources/*/Upstream/ fetched, gitignored. Never hand-edit
+bridge/             Rust cdylib on idevice + isideload (lib.rs, account.rs, device.rs)
 scripts/            build pipeline
-.github/workflows/  build-release.yml, update-sidestore.yml
+.github/workflows/  build-release.yml
 Licenses/           upstream licences and the modification list
 ```
 
@@ -30,76 +29,75 @@ Licenses/           upstream licences and the modification list
 
 | Script | Does |
 |---|---|
-| `fetch-sources.sh` | Shallow-fetches both upstreams and submodules at the pins |
-| `build-ipa.sh` | Entry point: runs the two below plus the integrator, archives, checks, zips |
-| `build-sidestore.sh` | Builds SideStore unsigned to `build/SideStore.ipa` |
-| `embed-sidestore.sh` | Converts it to `SideStoreApp.framework`, adds the widget and plist keys |
-| `integrate-extratools.rb` | Patches upstream, adds Swift files and configs to the Xcode project |
+| `fetch-sources.sh` | Shallow-fetches both upstreams at the pins |
+| `build-ipa.sh` | Entry point: runs everything below, archives, checks, zips |
+| `build-sidestore.sh` | Builds SideStore unsigned |
+| `embed-sidestore.sh` | Converts it to `SideStoreApp.framework` |
+| `integrate-extratools.rb` | Patches upstream, adds Swift files to the Xcode project |
+| `build-bridge.sh` | Builds `bridge/` for iOS into `Frameworks/` |
 
 ## Build and verify
 
-Needs macOS, Xcode 15+, Ruby.
+Needs macOS, Xcode 15+, Ruby, Rust 1.89+ (`rustup target add aarch64-apple-ios`).
 
 ```sh
 bash scripts/fetch-sources.sh
 bash scripts/build-ipa.sh
 ```
 
-There are no unit tests. The real check is the "Build unsigned .ipa" CI job;
-open a pull request to run it. UI and network behaviour need a physical iPhone.
+No unit tests. Open a pull request to run the CI build. Device behaviour needs
+two physical iPhones.
 
-Checks that work without macOS (after `fetch-sources.sh`):
+Checks that work on Linux:
 
 ```sh
 for f in scripts/*.sh; do bash -n "$f"; done
-# Exercises every patch on the real upstream. Needs the xcodeproj gem.
-# Run it in a throwaway copy of the repo: it modifies Upstream/.
+cargo build --locked --manifest-path bridge/Cargo.toml   # host type-check
+# Patch check, in a throwaway copy after fetch-sources.sh (needs xcodeproj gem):
 cp Configs/*.conf Sources/LiveContainer/Upstream/Resources/
 ruby scripts/integrate-extratools.rb
 ```
 
+## Bridge interface
+
+`et_call(request_json, callback, context)` returns `{"ok", "result" | "error"}`;
+free it with `et_free`. Operations: `signin`, `signout`, `pair_host`, `install`,
+`apps`, `enable_memory`, `location_set`, `location_clear`. The callback receives
+events (`progress`, `2fa`, `certificates`, `advertise`, `pin`) and returns a
+`strdup`'d answer. Add an operation in `dispatch` in `lib.rs`.
+
 ## Conventions
 
-- Extra Tools uses Apple frameworks only. No third-party dependencies.
 - New `.swift` files under `Sources/ExtraTools/` are picked up automatically.
-- They compile into the `LiveContainerSwiftUI` framework target, so they can use
-  upstream types such as `LCPath`, and type names must not collide with upstream.
-- UI uses `ExtraToolsCard`, `ExtraToolsPrimaryButton`, `ExtraToolsTheme`.
-- Do not fake success. A feature that cannot work says what it needs.
+- They compile into the `LiveContainerSwiftUI` target; avoid type names that
+  collide with upstream.
+- Long-running state lives in shared model objects, so tab switches don't cancel it.
+- Do not fake success. Say what a feature needs.
+- Never save or log an Apple ID password. Never revoke a certificate without asking.
+- SideInstaller (no binary distribution, non-commercial) and siboot (no licence)
+  are design references only. Do not copy their code.
 - Shell scripts use `set -euo pipefail` and report failures as `::error` annotations.
 
 ## Constraints and gotchas
 
-- **Patch markers:** in `integrate-extratools.rb`, the "already applied" marker
-  must not appear in the unpatched text, or the patch is silently skipped. The
-  script now aborts on this.
-- **No app group fallback:** overriding `+[LCSharedUtils appGroupPath]` alone
-  breaks shared apps, because `LCBootstrap.m` queries `NSFileManager` directly.
-- **Tunnel probe:** EMProxy listens on UDP `127.0.0.1:51820`. Test the tunnel
-  with TCP to `10.7.0.1:62078`, never TCP to 51820.
-- **Pairing formats:** RemoteRP has `private_key`, `public_key`, `identifier`.
-  Lockdown has certificates and root keys.
+- **Patch markers** must not appear in the unpatched text; the script aborts.
+- **SideStore gets no app group file hook** (`if(!isSideStore)` in upstream), so
+  it needs a granted App Group. The `lc_save:` guard only stops the crash.
+- **No app group fallback** in `+[LCSharedUtils appGroupPath]`: `LCBootstrap.m`
+  queries `NSFileManager` directly.
+- **TLS:** the bridge installs rustls's `ring` provider before any HTTP client,
+  or sign-in panics. Keep `ring` in both `idevice` and `isideload`.
+- **Tunnel:** reach this iPhone at `10.7.0.1` (lockdownd 62078, RemotePairing
+  49152). EMProxy's 51820 is UDP.
+- **Pairing handoff:** write `ALTPairingFile.mobiledevicepairing` to SideStore's
+  Documents; SideStore migrates it and selects the protocol.
 - **Deployment target 17.4** is repeated in `pins.env`, `Host.xcconfig` and
-  `integrate-extratools.rb`. Change all three.
-- The CI marker string `Sideload to a nearby device` must stay in Extra Tools,
-  or change the check in `build-release.yml` too.
-- CI pins `macos-15-intel` because arm64 runners queued too long.
-- After changing a pin, delete `Sources/*/Upstream/`: local patches block checkout.
+  `integrate-extratools.rb`.
+- The CI marker string `Sideload to a nearby device` must stay in Extra Tools.
+- CI pins the runner in `build-release.yml`; needs Rust and the iOS target.
+- After changing a pin, delete `Sources/*/Upstream/`.
 
-## Pairing flows
+## Needs verification on devices
 
-- **iOS 27+:** on-device self-pairing is offered (Generate pairing file on-device). It needs a private pairing entitlement and the iOS 27 Remote Pairing host APIs, so unsigned builds use a stub (`OnDevicePairingStub`).
-- **iOS 17.4–26.x:** only importing a pairing file works (RemoteRP with `private_key`/`public_key`/`identifier`, or lockdown). Import stays available on iOS 27+ as a fallback.
-- **Receiverless Side by Side:** the target iPhone needs no receiver app. With its IP known, probe port 62078 (fast timeout) then run a lockdown Pair with a Trust prompt (Trust card shows only once lockdownd answers), using a fresh HostID (UUID) per run. Without an IP on iOS 27+, the target pairs from its own Settings via Remote Pairing (`pairPeer`), remembering `pairedAddress` in memory for retries. Records are written into the target app's container via `house_arrest_vend_container` without sending this phone's Apple ID certificate. Private pairing APIs are isolated behind `ReceiverlessPairingEngine`; unsigned builds use `ReceiverlessPairingStub`.
-
-## Known open issues
-
-- Bonjour peers are addressed as `<service name>.local`, which is not always the
-  device's hostname. Manual IP is the reliable path.
-- This repo has no receiver for `POST /install`.
-- Leaving Side by Side (tab switch or "Open Pairing") cancels a transfer.
-- The pinned SideStore does not observe the pairing notification, and picks a
-  pairing file only if its own preferred or active protocol is set.
-- `update-sidestore.yml` records `SIDESTORE_STABLE_TAG`, but the build uses
-  `SIDESTORE_SHA` from the LiveContainer fork.
-- `SecureAccountStore.save`/`load` have no callers: nothing stores credentials yet.
+Swift compile and iOS linking are checked only by CI. Pairing, tunnel, signing,
+install, container writes, disk image mount and location have not run on hardware.

@@ -1,14 +1,16 @@
 #!/usr/bin/env ruby
 # Add Extra Tools to the LiveContainer host target.
 #
-# This script does five things and stops on the first problem:
+# This script does six things and stops on the first problem:
 #   1. Relaxes one outdated xcodeproj schema check (see below).
 #   2. Adds Sources/ExtraTools/**/*.swift to the LiveContainerSwiftUI target,
 #      which compiles LCTabView.swift and Shared.swift.
 #   3. Adds the Extra Tools tab to the host tab bar (two exact-match patches).
 #   4. Keeps the app group lookup and the guest hook from crashing on an
 #      unsigned build (three exact-match patches).
-#   5. Adds Loopback.conf and SideStore.conf to the host Resources.
+#   5. Stops a crash when SideStore's database could not open, and accepts the
+#      anisette server handed over by Side by Side (two exact-match patches).
+#   6. Adds Loopback.conf and SideStore.conf to the host Resources.
 #
 # The patches are exact matches against the pinned LiveContainer commit. If
 # upstream text changes, the build fails here instead of producing a broken app.
@@ -198,6 +200,72 @@ patch(GUEST_FS_HOOK, 'const char *lcHome = getenv',
 # Do not add a fallback folder to +[LCSharedUtils appGroupPath] on its own.
 # LCBootstrap.m asks NSFileManager for the group container directly, so the UI
 # and the guest launcher would disagree about where shared apps live.
+
+# ------------------------------------------------------ built-in SideStore hooks
+#
+# LiveContainer does not install its app group file hook for SideStore
+# (`if(!isSideStore)` in LCBootstrap.m). Without a granted app group, SideStore
+# refuses to open its database, and a later save raises an NSException that
+# Swift's `try` cannot catch: "no persistent stores ... cannot perform a save".
+# The guard turns that one case into an ordinary error.
+
+SIDESTORE_HOOKS = File.join(lc, 'SideStoreSupport/SideStoreHooks.m')
+
+save_guard_before = <<'OBJ'
+NSURL* SideStoreSource_hook_altStoreSourceURL(id self, SEL cmd) {
+OBJ
+
+save_guard_after = <<'OBJ'
+@import CoreData;
+
+@implementation NSManagedObjectContext(SideStoreHooks)
+
+- (BOOL)lc_save:(NSError **)error {
+    // Only a root context with changes writes to the store, and only that raises.
+    NSPersistentStoreCoordinator *coordinator = self.parentContext ? nil : self.persistentStoreCoordinator;
+    if (coordinator && coordinator.persistentStores.count == 0 && self.hasChanges) {
+        NSLog(@"[SideStoreSupport] Save skipped: the database never opened.");
+        if (error) {
+            *error = [NSError errorWithDomain:NSCocoaErrorDomain code:NSPersistentStoreOpenError userInfo:@{
+                NSLocalizedDescriptionKey: @"SideStore's database is not open, so nothing was saved. Sign this app again with a signer that grants an App Group.",
+            }];
+        }
+        return NO;
+    }
+    return [self lc_save:error];
+}
+
+@end
+
+NSURL* SideStoreSource_hook_altStoreSourceURL(id self, SEL cmd) {
+OBJ
+
+install_before = <<'OBJ'
+    swizzleClassMethod(NSBundle.class, @selector(baseAltStoreAppGroupID), @selector(hook_baseAltStoreAppGroupID));
+OBJ
+
+install_after = <<'OBJ'
+    swizzleClassMethod(NSBundle.class, @selector(baseAltStoreAppGroupID), @selector(hook_baseAltStoreAppGroupID));
+    swizzle(NSManagedObjectContext.class, @selector(save:), @selector(lc_save:));
+
+    // Side by Side leaves the anisette server it signed in with.
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                                    object:nil
+                                                     queue:nil
+                                                usingBlock:^(NSNotification *notification) {
+        NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
+        NSURL *file = [documents URLByAppendingPathComponent:@"ExtraToolsHandoff.plist"];
+        NSString *url = [NSDictionary dictionaryWithContentsOfURL:file][@"anisetteURL"];
+        if (url.length) {
+            [NSUserDefaults.standardUserDefaults setObject:url forKey:@"menuAnisetteURL"];
+            [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"useOnDeviceAnisette"];
+            [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+        }
+    }];
+OBJ
+
+patch(SIDESTORE_HOOKS, 'lc_save:(NSError', save_guard_before, save_guard_after, 'SideStore save guard')
+patch(SIDESTORE_HOOKS, 'ExtraToolsHandoff.plist', install_before, install_after, 'SideStore hook installation')
 
 # ----------------------------------------------------------------- project edit
 

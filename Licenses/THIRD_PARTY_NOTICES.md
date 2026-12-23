@@ -8,8 +8,9 @@ licensed AGPL-3.0.
 It does not reimplement LiveContainer or SideStore. All original work on those
 projects belongs to their maintainers and contributors.
 
-No code or assets from any other sideload helper project are copied, vendored or
-linked into this repository or into the `.ipa`.
+The only code from other sideloading projects is the `idevice` and `isideload`
+libraries, linked through `bridge/` (see the last section). Nothing is copied from
+SideInstaller or siboot.
 
 ---
 
@@ -37,6 +38,9 @@ official `LiveContainer+SideStore` build.
   identifier and also tries `group.com.unifiedsideload.host`.
 - `LiveContainer/Tweaks/NSFileManager+GuestHooks.m`: two guards against a nil
   app group path or `LC_HOME_PATH`.
+- `SideStoreSupport/SideStoreHooks.m`: a save that would raise on an unopened
+  database returns an error, and an anisette server handed over by Side by Side
+  is applied.
 - `Configs/Loopback.conf` and `Configs/SideStore.conf` are added to `Resources/`.
 
 The source patches are exact-match edits against the pinned commit. If the
@@ -88,7 +92,7 @@ keychain code in that folder were written for this repository.
 
 ## 4. Not included on purpose
 
-- **Alternative sideload or tunnel helper projects** — no code, no binaries.
+- **Alternative sideload or tunnel helper apps** — no app code or binaries.
 - **`siboot`** — excluded.
 - **`a-Shell mini`** — excluded.
 - **`LocalDevVPN`** — not embedded. A free sideloaded Apple Account loses the
@@ -111,5 +115,17 @@ These are downloaded by the upstream build systems and are not modified here.
 | `Roxas` (rileytestut/Roxas) | SideStore | AGPL-3.0 |
 | `litehook`, `fishhook` | LiveContainer | see upstream |
 
-Extra Tools adds no third-party library. It uses only Apple frameworks:
-SwiftUI, Security, Network, CoreFoundation and Foundation.
+Extra Tools adds `idevice` and `isideload` through `bridge/` (below). The rest is
+Apple frameworks. The developer disk image used for location is downloaded on the
+device from `doronz88/DeveloperDiskImage` and is not shipped.
+
+## Extra Tools bridge (`bridge/`, shipped as `ExtraToolsBridge.dylib`)
+
+| Crate | Source | License |
+|---|---|---|
+| `idevice`, `jktcp` | https://github.com/jkcoxson/idevice | MIT |
+| `isideload` | https://github.com/nab138/isideload | MIT |
+| `apple-codesign-quick` | dependency of `isideload` | LGPL-2.1-or-later |
+
+All other crates are under permissive licences. Exact versions are in
+`bridge/Cargo.lock`; their sources are published on crates.io.

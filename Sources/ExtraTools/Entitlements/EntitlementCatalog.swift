@@ -27,9 +27,9 @@ enum EntitlementCatalog {
         EntitlementCapability(
             key: "com.apple.developer.kernel.increased-memory-limit",
             title: "Increased Memory Limit",
-            detail: "Gives the app a higher memory limit than the default for its device class. Needs a paid developer team.",
+            detail: "Gives the app a higher memory limit than the default for its device class. Works with a free Apple ID: enable it on the App ID, then sign the app again.",
             group: "Memory",
-            needsPaidTeam: true
+            needsPaidTeam: false
         ),
         EntitlementCapability(
             key: "com.apple.developer.kernel.increased-debugging-memory-limit",

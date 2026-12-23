@@ -1,0 +1,27 @@
+[package]
+name = "extratools_bridge"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Both MIT. One `idevice` instance, shared with isideload, so keep "ring".
+idevice = { version = "0.1.68", default-features = false, features = [
+  "ring", "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "afc", "house_arrest",
+  "installation_proxy", "mobile_image_mounter", "tss", "dvt", "location_simulation",
+] }
+isideload = { version = "0.6.4", default-features = false, features = ["install", "fs-storage", "tokio-mt"] }
+plist = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rootcause = "0.13"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = true

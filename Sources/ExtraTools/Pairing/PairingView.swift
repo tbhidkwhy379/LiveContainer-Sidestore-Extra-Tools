@@ -20,6 +20,7 @@ struct PairingView: View {
 
                 statusCard
                 VPNModeCard()
+                SelfPairingCard(controller: controller)
                 setupCard
                 actionsCard
                 if !controller.files.isEmpty {
@@ -107,16 +108,12 @@ struct PairingView: View {
                     .font(ExtraToolsTheme.titleFont())
 
                 Text("""
-                Extra Tools does not create the pairing record. A pairing record comes from the \
-                device's pairing service, and the built-in SideStore runs the pairing during its \
-                own setup.
-
-                Open the built-in SideStore, sign in and finish its setup. When SideStore has its \
-                pairing file, tap Refresh here: Extra Tools reads the same file from SideStore's \
-                Documents folder, so you do not copy it by hand.
+                On iOS 27, use Pair this iPhone above. On earlier versions, make a remote \
+                pairing file on a computer and import it below, or finish SideStore's own setup \
+                and tap Refresh.
 
                 The pairing file and the tunnel are separate. Pick WireGuard or LocalDevVPN above, \
-                then use Check tunnel on Side by Side to see whether the loopback server answers.
+                then use Check tunnel on Location to see whether it answers.
                 """)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -137,24 +134,8 @@ struct PairingView: View {
     private var actionsCard: some View {
         ExtraToolsCard {
             VStack(spacing: 12) {
-                if IOSVersion.isIOS27OrLater {
-                    ExtraToolsPrimaryButton(
-                        title: "Generate pairing file on-device (no PC)",
-                        systemImage: "iphone.gen3",
-                        tint: .teal
-                    ) {
-                        controller.generateOnDevice()
-                    }
-                    Text("iOS 27+ can self-pair on this phone. The generated file is saved where SideStore reads it.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
                 ExtraToolsPrimaryButton(
-                    title: IOSVersion.isIOS27OrLater
-                        ? "Import pairing file (manual fallback)"
-                        : "Import pairing file (iOS 17.4–26.x)",
+                    title: "Import pairing file",
                     systemImage: "square.and.arrow.down",
                     tint: .blue
                 ) {
@@ -170,7 +151,7 @@ struct PairingView: View {
                     controller.useInSideStore()
                 }
 
-                Text("Use in SideStore copies the saved file again and asks SideStore to reload. Quit the built-in SideStore before you replace the file if it is open.")
+                Text("Use in SideStore copies the saved file again. SideStore reads it at its next launch, so quit it first if it is open.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

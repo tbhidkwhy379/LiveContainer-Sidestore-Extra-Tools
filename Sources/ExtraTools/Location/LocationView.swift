@@ -49,22 +49,6 @@ enum LocationPresets {
     ]
 }
 
-enum LocationApply {
-    /// The honest answer for a real apply or clear. No request is sent.
-    static let requirement = """
-    Applying or clearing a position needs the device's developer services, and this build does \
-    not link them.
-
-    A real apply uses the service com.apple.dt.simulatelocation over a paired developer \
-    connection. On a paired computer, idevicesimulate from libimobiledevice, or a linked \
-    idevice / RemoteXPC bridge, can change the position. With the LocalDevVPN path, the tunnel \
-    only carries SideStore traffic; it does not provide that service.
-
-    The map, the pin, the coordinates, the presets, the saved point and the GPX file work \
-    without a bridge.
-    """
-}
-
 enum GPXExporter {
     static func write(_ location: SimulatedLocation, name: String = "Simulated Location") throws -> URL {
         let xml = """
@@ -97,6 +81,8 @@ struct LocationView: View {
     @State private var message: String?
     @State private var savedText: String?
     @State private var didLoadSaved = false
+    @ObservedObject private var bridge = LocationBridge.shared
+    @StateObject private var probe = LoopbackProbe()
 
     private var location: SimulatedLocation? {
         guard let lat = Double(latitude.replacingOccurrences(of: ",", with: ".")),
@@ -118,7 +104,6 @@ struct LocationView: View {
                 presetsCard
                 actionsCard
                 applyCard
-                requirementCard
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 28)
@@ -299,17 +284,35 @@ struct LocationView: View {
                 Text("Apply to the device")
                     .font(ExtraToolsTheme.titleFont())
 
-                ExtraToolsValueRow(title: "Developer bridge", value: "Not in this build", valueColor: ExtraToolsTheme.warning)
+                ExtraToolsValueRow(
+                    title: "Developer bridge",
+                    value: Bridge.isAvailable ? (bridge.applied.map { "Set to \($0)" } ?? "Ready") : "Not in this build",
+                    valueColor: Bridge.isAvailable ? ExtraToolsTheme.success : ExtraToolsTheme.warning
+                )
+                ExtraToolsValueRow(title: "Tunnel", value: tunnelText)
 
-                ExtraToolsPrimaryButton(title: "Apply position", systemImage: "location.fill", tint: .green, isEnabled: location != nil) {
-                    message = LocationApply.requirement
+                Button("Check tunnel") { probe.check() }
+                    .font(.subheadline)
+
+                ExtraToolsPrimaryButton(
+                    title: bridge.isBusy ? "Working…" : "Apply position",
+                    systemImage: "location.fill",
+                    tint: .green,
+                    isEnabled: Bridge.isAvailable && location != nil && !bridge.isBusy
+                ) {
+                    guard let location else { return }
+                    Task {
+                        do { try await bridge.apply(location) } catch { message = error.localizedDescription }
+                    }
                 }
 
-                ExtraToolsPrimaryButton(title: "Clear simulated position", systemImage: "location.slash", tint: .gray) {
-                    message = LocationApply.requirement
+                ExtraToolsPrimaryButton(title: "Clear simulated position", systemImage: "location.slash", tint: .gray, isEnabled: Bridge.isAvailable && !bridge.isBusy) {
+                    Task {
+                        do { try await bridge.clear() } catch { message = error.localizedDescription }
+                    }
                 }
 
-                Text("These buttons do not send a position. They show what a real apply needs instead of pretending it worked.")
+                Text("Needs Developer Mode, the pairing file and the loopback tunnel. The first use downloads Apple's developer disk image. The position lasts while Extra Tools stays open; if iOS closes it, the real position returns.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -317,27 +320,12 @@ struct LocationView: View {
         }
     }
 
-    private var requirementCard: some View {
-        ExtraToolsCard {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("What applying a position needs", systemImage: "info.circle")
-                    .font(.subheadline.weight(.semibold))
-
-                Text("""
-                This page does not send the position to the device. Changing the position that \
-                iOS reports needs the device's developer services, and this build does not link them.
-
-                To apply or clear a simulated position, use a helper that talks to those services, \
-                for example the idevicesimulate tool from libimobiledevice on a computer that is \
-                paired with the device. That helper is not part of this app.
-
-                The map, the pin, the coordinates, the presets, the saved point and the GPX file \
-                all work without a helper.
-                """)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
+    private var tunnelText: String {
+        switch probe.state {
+        case .idle: return "Not checked"
+        case .checking: return "Checking…"
+        case .reachable: return "Up"
+        case .unreachable: return "Down"
         }
     }
 

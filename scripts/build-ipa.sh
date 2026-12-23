@@ -125,6 +125,20 @@ for appex in LiveProcess.appex LaunchAppExtension.appex ShareExtension.appex Liv
 done
 echo "==> PlugIns present: $(ls "$PLUGINS")"
 
+# On-device signing relies on these two identifiers. Warn, so a change upstream
+# is visible in the run before someone's install fails.
+plist_id() { /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Info.plist"; }
+SIDESTORE_ID="$(plist_id "$APP/Frameworks/SideStoreApp.framework")"
+[ "$SIDESTORE_ID" = com.SideStore.SideStore ] \
+  || echo "::warning title=signing::SideStoreApp bundle id is $SIDESTORE_ID; Side by Side will not give it a certificate"
+HOST_ID="$(plist_id "$APP")"
+for appex in "$PLUGINS"/*.appex; do
+  case "$(plist_id "$appex")" in
+    "$HOST_ID".*) ;;
+    *) echo "::warning title=signing::$(basename "$appex") is not under $HOST_ID; on-device signing will reject it" ;;
+  esac
+done
+
 PLIST="$APP/Info.plist"
 test -f "$PLIST" || { echo "error: $PLIST not found" >&2; exit 1; }
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")"
@@ -139,21 +153,25 @@ case "$BUNDLE_ID" in
 esac
 
 echo "    Add local network keys to the app"
-LAN_NOTE="Finds another iPhone nearby so you can send an .ipa to it."
+LAN_NOTE="Pairs with a nearby iPhone to install apps on it, and reaches this iPhone through the loopback tunnel."
 /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LAN_NOTE" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription $LAN_NOTE" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _sideloadhost._tcp" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :NSBonjourServices:0 _sideloadhost._tcp" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _remotepairing-pairable-host._tcp" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :NSBonjourServices:0 _remotepairing-pairable-host._tcp" "$PLIST"
 
 # The signing tool puts the app group entitlement on the app. An unsigned
 # build has no entitlement at all, so also name the group in Info.plist, as
-# upstream's own CI does. Extra Tools falls back to Documents without it.
+# upstream's own CI does. Without a granted group SideStore cannot open its
+# database.
 /usr/libexec/PlistBuddy -c "Add :ALTAppGroups array" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.unifiedsideload.host" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.unifiedsideload.host" "$PLIST"
 
 echo "    app group: ALTAppGroups names group.com.unifiedsideload.host"
+
+echo "    Build the Extra Tools bridge (Rust)"
+bash "$ROOT/scripts/build-bridge.sh" "$APP"
 
 rm -rf "$BUILD/Payload"
 mkdir -p "$BUILD/Payload"

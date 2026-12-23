@@ -8,23 +8,20 @@
 //  One pairing file for the whole host. The built-in SideStore keeps its data
 //  in `<LC home>/Documents/SideStore`, and its pairing files live in that
 //  container's Documents folder. Extra Tools writes there first, keeps a mirror
-//  in its own Documents folder for safe keeping, and then posts a Darwin
-//  notification so SideStore can reload without a restart.
+//  in its own Documents folder for safe keeping. SideStore also gets a copy
+//  under its legacy file name, which it migrates at launch and which selects
+//  the pairing protocol.
 //
 
 import Foundation
-import CoreFoundation
 
 final class PairingStore {
     static let shared = PairingStore()
 
-    /// Darwin notification name. SideStore rebuilds its pairing state when it
-    /// sees this name; a relaunch of the host also picks the change up.
-    static let pairingChangedNotification = CFNotificationName(
-        "com.SideStore.PairingFileChanged" as CFString
-    )
-
     private let fileManager = FileManager.default
+
+    /// `AppConstants.Pairing.legacyPairingFileName` in SideStore.
+    private static let legacyFileName = "ALTPairingFile.mobiledevicepairing"
 
     private init() { }
 
@@ -106,15 +103,15 @@ final class PairingStore {
         return nil
     }
 
+    /// The SideStore copy if there is one, else the mirror.
+    func url(for kind: PairingFileKind) -> URL? {
+        [sideStoreDocuments, mirrorDirectory]
+            .compactMap { $0?.appendingPathComponent(kind.fileName) }
+            .first { fileManager.fileExists(atPath: $0.path) }
+    }
+
     func data(for kind: PairingFileKind) -> Data? {
-        let directories = [sideStoreDocuments, mirrorDirectory].compactMap { $0 }
-        for directory in directories {
-            let url = directory.appendingPathComponent(kind.fileName)
-            if let data = try? Data(contentsOf: url) {
-                return data
-            }
-        }
-        return nil
+        url(for: kind).flatMap { try? Data(contentsOf: $0) }
     }
 
     // MARK: - Write
@@ -132,14 +129,13 @@ final class PairingStore {
             if let sideStoreDocuments = self.sideStoreDocuments {
                 try ensureDirectory(sideStoreDocuments)
                 try write(data, to: sideStoreDocuments.appendingPathComponent(kind.fileName))
+                try write(data, to: sideStoreDocuments.appendingPathComponent(Self.legacyFileName))
             }
         } catch let error as PairingFileError {
             throw error
         } catch {
             throw PairingFileError.writeFailed(error.localizedDescription)
         }
-
-        notifySideStore()
     }
 
     /// Copies the mirror back over SideStore. This is the "Re-pair" action.
@@ -151,44 +147,30 @@ final class PairingStore {
         try ensureDirectory(sideStoreDocuments)
 
         var written = 0
-        for kind in PairingFileKind.allCases {
+        // Reversed, so a remote pairing file is written last and keeps the
+        // legacy name.
+        for kind in PairingFileKind.allCases.reversed() {
             guard let data = data(for: kind), PairingFileParser.inspect(data) != nil else { continue }
             try write(data, to: sideStoreDocuments.appendingPathComponent(kind.fileName))
+            try write(data, to: sideStoreDocuments.appendingPathComponent(Self.legacyFileName))
             written += 1
         }
         guard written > 0 else {
             throw PairingFileError.notAPairingFile
         }
-        notifySideStore()
         return written
     }
 
     func removeAll() throws {
         let directories = [sideStoreDocuments, mirrorDirectory].compactMap { $0 }
-        for kind in PairingFileKind.allCases {
+        for name in PairingFileKind.allCases.map(\.fileName) + [Self.legacyFileName] {
             for directory in directories {
-                let url = directory.appendingPathComponent(kind.fileName)
+                let url = directory.appendingPathComponent(name)
                 if fileManager.fileExists(atPath: url.path) {
                     try fileManager.removeItem(at: url)
                 }
             }
         }
-        notifySideStore()
-    }
-
-    // MARK: - SideStore reload
-
-    /// Posts a Darwin notification that the pairing file changed. The pinned
-    /// SideStore source has no observer for it, so SideStore picks the file up
-    /// when it next reads it (for example after a relaunch).
-    func notifySideStore() {
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            Self.pairingChangedNotification,
-            nil,
-            nil,
-            true
-        )
     }
 
     // MARK: - Helpers

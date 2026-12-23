@@ -61,6 +61,7 @@ struct ExtraToolsRootView: View {
                 pairing.refresh()
             }
         }
+        .modifier(BridgePromptPresenter())
     }
 
     private var statusStrip: some View {
@@ -93,13 +94,24 @@ struct ExtraToolsRootView: View {
     private func destination(for tool: ExtraTool) -> some View {
         switch tool {
         case .sideBySide:
-            SideBySideView(pairing: pairing)
+            SideBySideView()
         case .pairing:
             PairingView(controller: pairing)
         case .entitlements:
             EntitlementsView()
         case .location:
             LocationView()
+        }
+    }
+}
+
+/// Shows the bridge's questions above whichever tool page is open.
+private struct BridgePromptPresenter: ViewModifier {
+    @ObservedObject private var prompter = BridgePrompter.shared
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $prompter.prompt) { prompt in
+            BridgePromptSheet(prompt: prompt)
         }
     }
 }

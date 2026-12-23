@@ -72,7 +72,7 @@ if [ -d "$WIDGET_SRC" ]; then
   rm -rf "$WIDGET"
   mkdir -p "$APP/PlugIns"
   mv "$WIDGET_SRC" "$WIDGET"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.LiveWidget" "$WIDGET/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.extra.LiveWidget" "$WIDGET/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable LiveWidgetExtension" "$WIDGET/Info.plist"
   if [ -f "$WIDGET/AltWidgetExtension" ]; then
     mv "$WIDGET/AltWidgetExtension" "$WIDGET/LiveWidgetExtension"
@@ -115,7 +115,7 @@ plist_add_string :CFBundleURLTypes:1:CFBundleURLName com.kdt.livecontainer.sides
 plist_add_string :CFBundleURLTypes:1:CFBundleURLSchemes:0 sidestore
 plist_add_string :CFBundleURLTypes:2:CFBundleURLName com.kdt.livecontainer.sidestorebackupurlscheme
 /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:2:CFBundleURLSchemes array" "$PLIST" 2>/dev/null || true
-plist_add_string :CFBundleURLTypes:2:CFBundleURLSchemes:0 sidestore-com.kdt.livecontainer
+plist_add_string :CFBundleURLTypes:2:CFBundleURLSchemes:0 sidestore-com.kdt.livecontainer.extra
 
 /usr/libexec/PlistBuddy -c "Add :INIntentsSupported array" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSUserActivityTypes array" "$PLIST" 2>/dev/null || true

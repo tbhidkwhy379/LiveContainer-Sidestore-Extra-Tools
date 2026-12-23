@@ -27,22 +27,6 @@ final class PairingController: ObservableObject {
             && store.sideStoreDocuments.map { FileManager.default.fileExists(atPath: $0.path) } == true
     }
 
-    /// Generates a pairing file on-device (iOS 27+ self-pairing). Falls back to
-    /// an error in unsigned builds where the private APIs are unavailable.
-    func generateOnDevice() {
-        Task { @MainActor in
-            do {
-                let result = try await OnDevicePairing.makeGenerator().generatePairingFile()
-                try store.install(result.data, kind: result.kind)
-                lastAction = "Generated \(result.kind.displayName) pairing file on-device."
-                errorMessage = nil
-                refresh()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
-        }
-    }
-
     /// Imports a pairing file from the document picker or a share.
     func importFile(at url: URL) {
         let needsScope = url.startAccessingSecurityScopedResource()
@@ -64,7 +48,7 @@ final class PairingController: ObservableObject {
         }
     }
 
-    /// Copies the stored pairing file into SideStore again and reloads it.
+    /// Copies the stored pairing file into SideStore again.
     func useInSideStore() {
         do {
             let count = try store.pushMirrorToSideStore()
