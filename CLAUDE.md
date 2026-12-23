@@ -5,7 +5,7 @@
 Builds one unsigned iOS `.ipa` (`UnifiedSideloadHost.ipa`): upstream LiveContainer
 with SideStore embedded, plus **Extra Tools**, this repo's own SwiftUI tab.
 Upstream code is fetched at pinned commits at build time and never committed.
-AGPL-3.0. Bundle ID `com.kdt.livecontainer.extra`.
+AGPL-3.0. Bundle ID `com.kdt.livecontainer`.
 
 ## Structure
 
