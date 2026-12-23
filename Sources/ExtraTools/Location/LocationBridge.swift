@@ -29,7 +29,7 @@ final class LocationBridge: ObservableObject {
     }
 
     func refreshCacheState() {
-        let usable = imageFiles.allSatisfy { isUsable(imageFolder.appendingPathComponent($0), name: $0) }
+        let usable = Self.imageFiles.allSatisfy { isUsable(imageFolder.appendingPathComponent($0), name: $0) }
         cacheReady = usable
         if usable {
             cacheStatus = "DDI cache ready"
