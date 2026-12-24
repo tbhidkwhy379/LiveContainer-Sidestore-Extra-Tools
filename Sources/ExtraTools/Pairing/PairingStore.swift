@@ -193,10 +193,10 @@ final class PairingStore {
         // it is the only record; RemotePairing otherwise.
         let hasLockdown = data(for: .lockdown) != nil
         let hasRemote = data(for: .remoteRP) != nil
-        let protocol = (hasLockdown && (!IOSVersion.isIOS26_4OrLater || !hasRemote))
+        let protocolName = (hasLockdown && (!IOSVersion.isIOS26_4OrLater || !hasRemote))
             ? "lockdown"
             : "rppairing"
-        UserDefaults.standard.set(protocol, forKey: "activePairingProtocol")
+        UserDefaults.standard.set(protocolName, forKey: "activePairingProtocol")
         return written
     }
 
