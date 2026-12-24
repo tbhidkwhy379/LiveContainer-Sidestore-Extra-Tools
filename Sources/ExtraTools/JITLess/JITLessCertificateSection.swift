@@ -45,6 +45,13 @@ struct ExtraToolsJITLessCertificateSection: View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 Button {
+                    useAppleIDDefault()
+                } label: {
+                    Label("Use Apple ID (default)", systemImage: "person.crop.circle")
+                }
+                .disabled(isBusy)
+
+                Button {
                     importFromBuiltInSideStore()
                 } label: {
                     Label("Import from built-in SideStore", systemImage: "arrow.down.circle")
@@ -104,6 +111,23 @@ struct ExtraToolsJITLessCertificateSection: View {
             Text("Instant fix: JIT-less certificate")
         } footer: {
             Text("Apps inside LiveContainer need the certificate that signed this app to open in JIT-less mode. Import it from the built-in SideStore, an external SideStore, or a .p12 and .mobileprovision file pair.")
+        }
+    }
+
+    // MARK: - Apple ID default
+
+    private func useAppleIDDefault() {
+        isBusy = true
+        defer { isBusy = false }
+        errorMessage = nil
+        status = nil
+        Task { @MainActor in
+            await AppleSession.mine.restoreIfNeeded()
+            if AppleSession.mine.hasActiveSession {
+                status = "Apple ID session ready. Reuse an existing certificate or generate one in Signing, then import it here."
+            } else {
+                status = "Sign in with Apple ID in the Signing tab, then return here to import the generated certificate."
+            }
         }
     }
 

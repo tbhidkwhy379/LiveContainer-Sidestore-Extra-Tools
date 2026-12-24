@@ -51,6 +51,8 @@ struct EntitlementsView: View {
                 }
                 capabilitiesCard
 
+                entitlementsNoteCard
+
                 if !unknownKeys.isEmpty {
                     otherKeysCard
                 }
@@ -284,6 +286,19 @@ struct EntitlementsView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var entitlementsNoteCard: some View {
+        ExtraToolsCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Reinstall after changes", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.subheadline.weight(.semibold))
+                Text("After enabling or changing entitlements, reinstall the app. Personal VPN does not automatically grant a full Packet Tunnel .appex capability on free accounts.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

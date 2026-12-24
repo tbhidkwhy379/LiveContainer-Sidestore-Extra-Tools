@@ -126,6 +126,14 @@ enum EntitlementCatalog {
             valueKind: .boolean
         ),
         EntitlementCapability(
+            key: "com.apple.developer.networking.vpn.api",
+            title: "Personal VPN",
+            detail: "Allows the app to create and manage a Personal VPN configuration. If Apple does not permit it on a free account, Extra Tools skips or warns instead of failing signing.",
+            group: "Network",
+            needsPaidTeam: false,
+            valueKind: .boolean
+        ),
+        EntitlementCapability(
             key: "get-task-allow",
             title: "Debugging",
             detail: "Allows a debugger to attach to the app. Included in the development provisioning profile when the app is signed.",

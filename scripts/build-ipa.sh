@@ -55,12 +55,7 @@ else
   exit "$INTEGRATE_STATUS"
 fi
 
-# SideStore is built from the pinned source before the slow host archive, so a
-# source error stops the run early.
-echo "==> [3/6] Build the built-in SideStore"
-bash "$ROOT/scripts/build-sidestore.sh"
-
-echo "==> [4/6] Archive unsigned"
+echo "==> [3/5] Archive unsigned"
 LOG="$BUILD/xcodebuild.log"
 if xcodebuild archive \
   -project "$LC/LiveContainer.xcodeproj" \
@@ -91,10 +86,7 @@ fi
 APP="$ARCHIVE/Products/Applications/$APP_NAME.app"
 test -d "$APP" || { echo "error: $APP not in the archive" >&2; exit 1; }
 
-echo "==> [5/6] Embed the built-in SideStore"
-bash "$ROOT/scripts/embed-sidestore.sh"
-
-echo "==> [6/6] Check the embedded frameworks and the bundle id"
+echo "==> [4/5] Check the embedded frameworks and the bundle id"
 # The app group and the shared code live in these frameworks. A missing one
 # makes the host crash at launch, so stop before packaging.
 for fw in LiveContainerShared LiveContainerSwiftUI; do
@@ -103,17 +95,6 @@ for fw in LiveContainerShared LiveContainerSwiftUI; do
     exit 1
   fi
 done
-if [ ! -f "$APP/Frameworks/SideStoreSupport.framework/SideStoreSupport" ]; then
-  echo "::error title=package::SideStoreSupport.framework is not embedded in the host"
-  exit 1
-fi
-if [ ! -f "$APP/Frameworks/SideStoreApp.framework/SideStore" ]; then
-  echo "::error title=package::the built-in SideStore is not embedded in the host"
-  exit 1
-fi
-test -f "$APP/Frameworks/SideStoreApp.framework/LCAppInfo.plist" \
-  || { echo "::error title=package::SideStoreApp LCAppInfo.plist is missing"; exit 1; }
-
 # All upstream extensions must stay in the host. If one is missing, the
 # Shortcut action or share flow breaks at runtime.
 PLUGINS="$APP/PlugIns"
@@ -129,9 +110,6 @@ echo "==> PlugIns present: $(ls "$PLUGINS")"
 # On-device signing relies on these two identifiers. Warn, so a change upstream
 # is visible in the run before someone's install fails.
 plist_id() { /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Info.plist"; }
-SIDESTORE_ID="$(plist_id "$APP/Frameworks/SideStoreApp.framework")"
-[ "$SIDESTORE_ID" = com.SideStore.SideStore ] \
-  || echo "::warning title=signing::SideStoreApp bundle id is $SIDESTORE_ID; Side by Side will not give it a certificate"
 HOST_ID="$(plist_id "$APP")"
 for appex in "$PLUGINS"/*.appex; do
   case "$(plist_id "$appex")" in

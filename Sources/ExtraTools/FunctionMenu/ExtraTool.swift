@@ -12,6 +12,7 @@ import SwiftUI
 enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
     case sideBySide
     case pairing
+    case signing
     case entitlements
     case location
 
@@ -21,6 +22,7 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sideBySide: return "Side by Side"
         case .pairing: return "Pairing"
+        case .signing: return "Signing"
         case .entitlements: return "Entitlements"
         case .location: return "Location"
         }
@@ -30,6 +32,7 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sideBySide: return "Sideload to a nearby device"
         case .pairing: return "One pairing file for SideStore"
+        case .signing: return "Sign and refresh apps"
         case .entitlements: return "Extra memory, Game Center and more"
         case .location: return "Map pin, coordinates and GPX"
         }
@@ -39,6 +42,7 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sideBySide: return "rectangle.connected.to.line.below"
         case .pairing: return "link.badge.plus"
+        case .signing: return "signature"
         case .entitlements: return "checkmark.seal"
         case .location: return "location.circle"
         }
@@ -48,6 +52,7 @@ enum ExtraTool: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .sideBySide: return .teal
         case .pairing: return .blue
+        case .signing: return .orange
         case .entitlements: return .purple
         case .location: return .green
         }

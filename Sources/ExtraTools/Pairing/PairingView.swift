@@ -21,6 +21,7 @@ struct PairingView: View {
 
                 statusCard
                 VPNModeCard()
+                WireGuardConfCard()
                 SelfPairingCard(controller: controller)
                 setupCard
                 actionsCard

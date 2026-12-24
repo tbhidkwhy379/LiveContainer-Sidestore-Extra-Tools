@@ -85,8 +85,6 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/Frameworks/ExtraToolsBridge.dylib"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerShared.framework/LiveContainerShared"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
-          check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/SideStore"
-          check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/LCAppInfo.plist"
           check_entry "Payload/$HOST_NAME.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/LaunchAppExtension.appex/LaunchAppExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/ShareExtension.appex/ShareExtension"
@@ -103,11 +101,6 @@ jobs:
             echo "ok: $marker in the framework binary"
           else
             echo "::error title=ipa-check::the Extra Tools marker string is in neither binary"
-            missing=1
-          fi
-
-          if ! printf '%s\n' "$listing" | grep -q "Frameworks/SideStore"; then
-            echo "::error title=ipa-check::no SideStore framework; here is what Frameworks holds: $(printf '%s\n' "$listing" | grep 'Frameworks/' | head -n 8 | tr '\n' ' ')"
             missing=1
           fi
 

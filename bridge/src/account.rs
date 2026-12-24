@@ -860,6 +860,9 @@ async fn apply_key(
         "get-task-allow" => Ok(
             "included by the development provisioning profile when the app is signed".to_string(),
         ),
+        "com.apple.developer.networking.vpn.api" => Ok(
+            "Personal VPN is recorded in the saved .entitlements file; Apple may refuse it on a free account, in which case signing continues without it".to_string(),
+        ),
         "com.apple.developer.game-center" | "game-center" => {
             enable_feature(session, team, app_id, "gameCenter").await?;
             Ok("enabled Game Center on the App ID".to_string())
