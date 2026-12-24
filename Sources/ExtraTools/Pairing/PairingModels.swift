@@ -32,6 +32,17 @@ enum PairingFileKind: String, CaseIterable, Identifiable {
     }
 }
 
+/// One app that can be given the saved pairing file.
+struct PairingAppTarget: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let detail: String
+    /// Target key used by the bridge ("SideStore", "StikDebug", ...).
+    let target: String
+    let bundleID: String?
+    let isLocal: Bool
+}
+
 struct PairingFileInfo: Identifiable, Equatable {
     let kind: PairingFileKind
     let url: URL

@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 # Both MIT. One `idevice` instance, shared with isideload, so keep "ring".
 idevice = { version = "0.1.68", default-features = false, features = [
   "ring", "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "afc", "house_arrest",
-  "installation_proxy", "mobile_image_mounter", "tss", "dvt", "location_simulation",
+  "installation_proxy", "misagent", "mobile_image_mounter", "tss", "dvt", "location_simulation",
 ] }
 isideload = { version = "0.6.4", default-features = false, features = ["install", "fs-storage", "tokio-mt"] }
 plist = "1"

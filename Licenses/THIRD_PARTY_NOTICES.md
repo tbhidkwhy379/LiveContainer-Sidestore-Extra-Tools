@@ -8,11 +8,12 @@ licensed AGPL-3.0.
 It does not reimplement LiveContainer or SideStore. All original work on those
 projects belongs to their maintainers and contributors.
 
-The only code from other sideloading projects is the `idevice` and `isideload`
-libraries, linked through `bridge/` (see the last section). Nothing is copied from
-SideInstaller or siboot. The uploaded `tools.zip` contained only a generic Python
-adapter for an installed `siboot` package (no siboot implementation functions or
-licence); no code from it was copied and the archive was deleted before commit.
+The bridge links the `idevice` and `isideload` libraries (see the last section).
+Extra Tools also adapts small, original Swift/Rust implementations of behaviors
+from the MIT-licensed BariStore engine found in `tools.zip` (see section 4).
+Nothing is copied from the non-commercial SideInstaller-derived files in that
+archive; only its MIT-licensed files were used as a reference. The archive was
+deleted before commit.
 
 ---
 
@@ -135,11 +136,43 @@ keychain code in that folder were written for this repository.
 
 ---
 
-## 4. Not included on purpose
+## 4. BariStore engine (MIT, from `tools.zip`)
+
+- **Source:** `tools.zip` → `siboot_tools/` (uploaded for analysis; archive removed
+  from the branch before commit)
+- **License:** MIT, Copyright (c) 2026 BariStore contributors
+- **License file:** `Licenses/BariStore-MIT.txt`
+
+Only the MIT-licensed BariStore files were used as a reference. No file from the
+non-commercial SideInstaller-derived set was copied verbatim; the behaviors below
+are implemented in this repository's own Swift/Rust code:
+
+- **`auth/`** — anisette v3 server order (macOS-library servers first), skipping
+  Android ADI servers (`-80046`), normalizing the old `<macOS;` client info that
+  Apple answers with HTTP 503, rejecting stale `<macOS;`/Android client info,
+  rotating client-info claims and servers on `-29004`/`-45061`/`-2`, saving the
+  working route, and the manual **Reset Anisette State** action in Extra Tools
+  and in SideStore's Settings → Advanced → Anisette Servers screen.
+- **`signing/` & `refresh/`** — reusing the existing App ID and certificate and
+  downloading/installing a fresh provisioning profile through `misagent`
+  (`refresh_profile` bridge operation) without re-signing the IPA.
+- **`pairing/` & `device/`** — pairing-file paths and formats for SideStore,
+  LiveContainer, StikDebug (including sideloaded StikDebug), AltStore, Feather,
+  Ksign, StosDebug, StikTest, Protokolle, Antrag, SparseBox, StikStore, ByeTunes,
+  Reynard, Auto Capture, PanicAnalyzer, Madeira and ARMSX3, including splitting a
+  saved file into SideStore's legacy `ALTPairingFile.mobiledevicepairing`,
+  `PairingFile_RemoteRP.plist` and `PairingFile_Lockdown.plist` records, setting
+  `activePairingProtocol`, and the **Apps** card's **Write** / **Write to all** /
+  **Scan again** flow in the Pairing tab.
+
+---
+
+## 5. Not included on purpose
 
 - **Alternative sideload or tunnel helper apps** — no app code or binaries.
-- **`siboot`** — excluded. The uploaded `tools.zip` adapter was removed without
-  copying code.
+- **`siboot` / SideInstaller code** — excluded. Non-commercial SideInstaller-
+  derived files in `tools.zip` were not copied; only MIT BariStore behaviors were
+  adapted as listed in section 4.
 - **`a-Shell mini`** — excluded.
 - **`LocalDevVPN`** — not embedded. A free sideloaded Apple Account loses the
   Network Extension entitlement. The app uses **WireGuard** (App Store) with
@@ -149,7 +182,7 @@ keychain code in that folder were written for this repository.
 
 ---
 
-## 5. Runtime dependencies pulled by the upstream projects
+## 6. Runtime dependencies pulled by the upstream projects
 
 These are downloaded by the upstream build systems and are not modified here.
 

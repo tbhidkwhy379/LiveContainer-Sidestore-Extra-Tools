@@ -128,6 +128,15 @@ final class PairingStore {
         url(for: .remoteRP)
     }
 
+    /// The active saved pairing file: remote pairing first, else lockdown.
+    var activePairingURL: URL? {
+        url(for: .remoteRP) ?? url(for: .lockdown)
+    }
+
+    var lockdownPairingURL: URL? {
+        url(for: .lockdown)
+    }
+
     func data(for kind: PairingFileKind) -> Data? {
         url(for: kind).flatMap { try? Data(contentsOf: $0) }
     }
@@ -180,6 +189,14 @@ final class PairingStore {
             throw PairingFileError.notAPairingFile
         }
         UserDefaults.standard.set(false, forKey: Self.sideStoreResetKey)
+        // Select the record SideStore loads: lockdown below iOS 26.4 or when
+        // it is the only record; RemotePairing otherwise.
+        let hasLockdown = data(for: .lockdown) != nil
+        let hasRemote = data(for: .remoteRP) != nil
+        let protocol = (hasLockdown && (!IOSVersion.isIOS26_4OrLater || !hasRemote))
+            ? "lockdown"
+            : "rppairing"
+        UserDefaults.standard.set(protocol, forKey: "activePairingProtocol")
         return written
     }
 

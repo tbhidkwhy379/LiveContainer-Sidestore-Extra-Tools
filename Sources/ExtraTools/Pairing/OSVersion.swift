@@ -27,6 +27,12 @@ enum IOSVersion {
         return false
     }
 
+    /// Host iOS version as "major.minor", used to choose the pairing record.
+    static var marketingVersion: String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(version.majorVersion).\(version.minorVersion)"
+    }
+
     /// Short label used in the UI.
     static var pairingFlowLabel: String {
         if isIOS27OrLater {

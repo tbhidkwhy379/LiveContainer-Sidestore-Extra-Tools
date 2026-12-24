@@ -18,6 +18,7 @@ struct ExtraToolsSettingsView: View {
     @AppStorage(AppleSession.anisetteKey) private var anisetteURL = AppleSession.defaultAnisetteURL
     @State private var exported: ExtraToolsExportedProfile?
     @State private var errorMessage: String?
+    @State private var anisetteResetStatus: String?
     @State private var lastExport: String? = WireGuardExport.lastExportText
 
     private let repositoryURL = URL(string: "https://github.com/tbhidkwhy379/LiveContainer-Sidestore-Extra-Tools")!
@@ -131,6 +132,16 @@ struct ExtraToolsSettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
+            Button("Reset Anisette State") {
+                Task { anisetteResetStatus = await account.resetAnisetteState() }
+            }
+            .disabled(account.isBusy)
+            if let anisetteResetStatus {
+                Text(anisetteResetStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         } header: {
             Text("Apple Account")
         } footer: {

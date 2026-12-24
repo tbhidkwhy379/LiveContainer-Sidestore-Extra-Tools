@@ -1,11 +1,13 @@
 //! Reaching an iPhone: pairing, the RemotePairing tunnel, installed apps,
 //! app containers and location simulation.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use idevice::afc::AfcClient;
 use idevice::afc::opcode::AfcFopenMode;
 use idevice::dvt::location_simulation::LocationSimulationClient;
 use idevice::dvt::remote_server::RemoteServerClient;
@@ -186,6 +188,336 @@ pub async fn write_to_app(tunnel: &mut Tunnel, bundle_id: &str, path: &str, byte
     file.write_entire(bytes).await.map_err(fail("write file"))?;
     file.close().await.map_err(fail("close file"))?;
     Ok(())
+}
+
+// ------------------------------------------------------- pairing-file writer
+
+struct PairingTarget {
+    name: &'static str,
+    /// Path relative to the app's Documents folder.
+    path: &'static str,
+    /// Restrict the match to bundle ids containing this text.
+    bundle_contains: Option<&'static str>,
+}
+
+// Pairing file locations read by supported apps. These paths are facts about
+// each app's file format; the implementation below is original.
+const PAIRING_TARGETS: &[PairingTarget] = &[
+    PairingTarget { name: "SideStore", path: "ALTPairingFile.mobiledevicepairing", bundle_contains: None },
+    PairingTarget { name: "LiveContainer", path: "SideStore/Documents/ALTPairingFile.mobiledevicepairing", bundle_contains: None },
+    PairingTarget { name: "Feather", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "Ksign", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "StikDebug", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "StikDebug (Sideloaded)", path: "pairingFile.plist", bundle_contains: Some("com.stik.stikdebug") },
+    PairingTarget { name: "StosDebug", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "StikTest", path: "stiktest_pairing.plist", bundle_contains: None },
+    PairingTarget { name: "Protokolle", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "Antrag", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "SparseBox", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "StikStore", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "ByeTunes", path: "pairing file/pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "Reynard", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "Auto Capture", path: "rpPairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "PanicAnalyzer", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "Madeira", path: "StikJIT/pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "ARMSX3", path: "pairingFile.plist", bundle_contains: None },
+    PairingTarget { name: "AltStore", path: "ALTPairingFile.plist", bundle_contains: None },
+];
+
+const REMOTE_PAIRING_KEYS: &[&str] = &["public_key", "private_key", "identifier", "alt_irk"];
+const LOCKDOWN_PAIRING_KEYS: &[&str] = &[
+    "HostCertificate",
+    "HostPrivateKey",
+    "DeviceCertificate",
+    "HostID",
+    "SystemBUID",
+];
+
+/// Lists the installed apps that read a pairing file. Matches display names
+/// (and sideloaded StikDebug by bundle id) in the table order above.
+pub async fn pairing_apps(request: &Value) -> Result<Value> {
+    let mut tunnel = tunnel(text(request, "host")?, text(request, "pairing_path")?).await?;
+    let mut proxy = InstallationProxyClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.rsd)
+        .await
+        .map_err(fail("app list"))?;
+    let installed = proxy.get_apps(Some("User"), None).await.map_err(fail("app list"))?;
+
+    let mut apps: Vec<(String, String)> = installed
+        .into_iter()
+        .filter_map(|(bundle_id, value)| {
+            let app = value.as_dictionary()?;
+            let display = app
+                .get("CFBundleDisplayName")
+                .and_then(|v| v.as_string())
+                .filter(|name| !name.is_empty())
+                .or_else(|| app.get("CFBundleName").and_then(|v| v.as_string()))
+                .unwrap_or("");
+            Some((bundle_id, display.to_string()))
+        })
+        .collect();
+    apps.sort_by_key(|(_, name)| name.to_lowercase());
+
+    let mut seen = HashSet::new();
+    let mut list = Vec::new();
+    for target in PAIRING_TARGETS {
+        for (bundle_id, display) in &apps {
+            let lower = bundle_id.to_lowercase();
+            let hit = match target.bundle_contains {
+                Some(needle) => lower.contains(needle),
+                None => {
+                    display == target.name
+                        && !(target.name == "StikDebug" && lower.contains("com.stik.stikdebug"))
+                }
+            };
+            if hit && seen.insert(bundle_id.clone()) {
+                list.push(json!({
+                    "name": target.name,
+                    "bundle_id": bundle_id,
+                    "display_name": display,
+                    "path": target.path,
+                }));
+            }
+        }
+    }
+    Ok(Value::Array(list))
+}
+
+fn pairing_dict(bytes: &[u8]) -> Result<plist::Dictionary> {
+    let value: plist::Value = plist::from_bytes(bytes).map_err(fail("read pairing file"))?;
+    value
+        .into_dictionary()
+        .ok_or_else(|| "the pairing file is not a property list dictionary".to_string())
+}
+
+fn has_keys(dict: &plist::Dictionary, keys: &[&str]) -> bool {
+    keys.iter().all(|key| dict.contains_key(*key))
+}
+
+fn is_remote_pairing(dict: &plist::Dictionary) -> bool {
+    has_keys(dict, &["public_key", "private_key", "identifier"])
+}
+
+fn is_lockdown_pairing(dict: &plist::Dictionary) -> bool {
+    has_keys(dict, LOCKDOWN_PAIRING_KEYS)
+}
+
+fn remote_subset(dict: &plist::Dictionary) -> plist::Dictionary {
+    let mut out = plist::Dictionary::new();
+    for key in REMOTE_PAIRING_KEYS {
+        if let Some(value) = dict.get(*key) {
+            out.insert((*key).into(), value.clone());
+        }
+    }
+    out
+}
+
+fn lockdown_subset(dict: &plist::Dictionary) -> plist::Dictionary {
+    let mut out = plist::Dictionary::new();
+    for (key, value) in dict {
+        if !REMOTE_PAIRING_KEYS.contains(&key.as_str()) {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    out
+}
+
+fn xml_plist(dict: &plist::Dictionary) -> Result<Vec<u8>> {
+    let mut xml = Vec::new();
+    plist::to_writer_xml(&mut xml, dict).map_err(fail("write pairing plist"))?;
+    Ok(xml)
+}
+
+fn vended(path: &str, whole: bool) -> Result<String> {
+    if whole {
+        return Ok(path.to_string());
+    }
+    path.strip_prefix("/Documents")
+        .filter(|rest| rest.starts_with('/'))
+        .map(str::to_string)
+        .ok_or_else(|| format!("{path} is outside the app's Documents folder"))
+}
+
+async fn open_app_container(tunnel: &mut Tunnel, bundle_id: &str) -> Result<(AfcClient, bool)> {
+    let house = HouseArrestClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.rsd)
+        .await
+        .map_err(fail("file service"))?;
+    match house.vend_container(bundle_id).await {
+        Ok(afc) => Ok((afc, true)),
+        Err(whole_error) => {
+            let house = HouseArrestClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.rsd)
+                .await
+                .map_err(fail("file service"))?;
+            match house.vend_documents(bundle_id).await {
+                Ok(afc) => Ok((afc, false)),
+                Err(_) => Err(fail("app container")(whole_error)),
+            }
+        }
+    }
+}
+
+async fn afc_write(afc: &mut AfcClient, path: &str, bytes: &[u8]) -> Result<()> {
+    let parent = Path::new(path).parent().and_then(|p| p.to_str()).unwrap_or("");
+    let mut folder = String::new();
+    for part in parent.split('/').filter(|p| !p.is_empty()) {
+        folder.push('/');
+        folder.push_str(part);
+        let _ = afc.mk_dir(folder.clone()).await;
+    }
+    let mut file = afc
+        .open(path.to_string(), AfcFopenMode::WrOnly)
+        .await
+        .map_err(fail("create file"))?;
+    file.write_entire(bytes).await.map_err(fail("write file"))?;
+    file.close().await.map_err(fail("close file"))?;
+
+    // Confirm the file reads back as written.
+    let mut check = afc
+        .open(path.to_string(), AfcFopenMode::RdOnly)
+        .await
+        .map_err(fail("open file"))?;
+    let back = check.read_entire().await.map_err(fail("read file"))?;
+    check.close().await.map_err(fail("close file"))?;
+    if back != bytes {
+        return Err(format!(
+            "{path} reads back different from what was written ({} bytes, not {})",
+            back.len(),
+            bytes.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Writes the active saved pairing file into one app, or into SideStore's
+/// legacy, RemotePairing and lockdown files plus its protocol preference.
+pub async fn pairing_write(request: &Value) -> Result<Value> {
+    let bundle_id = text(request, "bundle_id")?.to_string();
+    let target_name = text(request, "target")?.to_string();
+    let main_bytes = std::fs::read(text(request, "pairing_path")?).map_err(fail("read pairing file"))?;
+    let main_dict = pairing_dict(&main_bytes)?;
+
+    let mut remote_dict = None;
+    let mut lockdown_dict = None;
+    if is_remote_pairing(&main_dict) {
+        remote_dict = Some(remote_subset(&main_dict));
+    }
+    if is_lockdown_pairing(&main_dict) {
+        lockdown_dict = Some(lockdown_subset(&main_dict));
+    }
+    if let Some(path) = request["remote_path"].as_str().filter(|p| !p.is_empty())
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(dict) = pairing_dict(&bytes)
+        && is_remote_pairing(&dict)
+    {
+        remote_dict = Some(remote_subset(&dict));
+    }
+    if let Some(path) = request["lockdown_path"].as_str().filter(|p| !p.is_empty())
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(dict) = pairing_dict(&bytes)
+        && is_lockdown_pairing(&dict)
+    {
+        lockdown_dict = Some(lockdown_subset(&dict));
+    }
+    if remote_dict.is_none() && lockdown_dict.is_none() {
+        return Err("the saved file is not a RemotePairing or lockdown pairing file".to_string());
+    }
+
+    let mut tunnel = tunnel(text(request, "host")?, text(request, "pairing_path")?).await?;
+    let device_udid = tunnel.property("UniqueDeviceID").ok();
+    if let (Some(udid), Some(lockdown)) = (&device_udid, lockdown_dict.as_mut())
+        && !lockdown.contains_key("UDID")
+    {
+        lockdown.insert("UDID".into(), plist::Value::String(udid.clone()));
+    }
+
+    let remote_xml = remote_dict.as_ref().map(xml_plist).transpose()?;
+    let lockdown_xml = lockdown_dict.as_ref().map(xml_plist).transpose()?;
+
+    let mut written: Vec<String> = Vec::new();
+    if target_name == "SideStore" || target_name == "LiveContainer" {
+        let (mut afc, whole) = open_app_container(&mut tunnel, &bundle_id).await?;
+        let docs = if target_name == "LiveContainer" {
+            "/Documents/SideStore/Documents"
+        } else {
+            "/Documents"
+        };
+        let legacy = lockdown_xml.clone().or_else(|| remote_xml.clone());
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        if let Some(bytes) = legacy {
+            files.push((format!("{docs}/ALTPairingFile.mobiledevicepairing"), bytes));
+        }
+        if let Some(bytes) = &remote_xml {
+            files.push((format!("{docs}/PairingFile_RemoteRP.plist"), bytes.clone()));
+        }
+        if let Some(bytes) = &lockdown_xml {
+            files.push((format!("{docs}/PairingFile_Lockdown.plist"), bytes.clone()));
+        }
+        for (path, bytes) in &files {
+            let path = vended(path, whole)?;
+            afc_write(&mut afc, &path, bytes).await?;
+            written.push(path);
+        }
+
+        let version = request["ios_version"].as_str().unwrap_or("26.4");
+        let mut parts = version.split('.');
+        let major: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(26);
+        let minor: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(4);
+        let ios_26_4_or_later = (major, minor) >= (26, 4);
+        let protocol = if lockdown_dict.is_some()
+            && (!ios_26_4_or_later || remote_dict.is_none())
+        {
+            "lockdown"
+        } else {
+            "rppairing"
+        };
+        let prefs_path = if target_name == "LiveContainer" {
+            "/Documents/SideStore/Library/Preferences/com.SideStore.SideStore.plist".to_string()
+        } else {
+            format!("/Library/Preferences/{bundle_id}.plist")
+        };
+        if let Ok(path) = vended(&prefs_path, whole) {
+            let existing = match afc.open(path.clone(), AfcFopenMode::RdOnly).await {
+                Ok(mut file) => {
+                    let bytes = file.read_entire().await.ok();
+                    let _ = file.close().await;
+                    bytes
+                }
+                Err(_) => None,
+            };
+            let mut prefs = existing
+                .and_then(|bytes| pairing_dict(&bytes).ok())
+                .unwrap_or_else(plist::Dictionary::new);
+            prefs.insert("isPairingReset".into(), plist::Value::Boolean(false));
+            prefs.insert("activePairingProtocol".into(), plist::Value::String(protocol.to_string()));
+            if let Ok(bytes) = xml_plist(&prefs) {
+                if afc_write(&mut afc, &path, &bytes).await.is_ok() {
+                    written.push(path);
+                }
+            }
+        }
+    } else {
+        let target = PAIRING_TARGETS
+            .iter()
+            .find(|item| item.name == target_name)
+            .ok_or_else(|| format!("unknown pairing target {target_name}"))?;
+        let mut whole_dict = main_dict.clone();
+        if let Some(lockdown) = &lockdown_dict
+            && let Some(udid) = &device_udid
+            && !lockdown.contains_key("UDID")
+        {
+            whole_dict.insert("UDID".into(), plist::Value::String(udid.clone()));
+        }
+        let bytes = xml_plist(&whole_dict)?;
+        let (mut afc, whole) = open_app_container(&mut tunnel, &bundle_id).await?;
+        let path = vended(&format!("/Documents/{}", target.path), whole)?;
+        afc_write(&mut afc, &path, &bytes).await?;
+        written.push(path);
+    }
+
+    Ok(json!({
+        "bundle_id": bundle_id,
+        "target": target_name,
+        "written": written,
+    }))
 }
 
 // ---------------------------------------------------------------- location

@@ -560,6 +560,7 @@ anisette_copycache_after = <<'SWIFT'
         } catch {
             let message = (error.localizedDescription + " " + String(describing: error)).lowercased()
             let needsReprovision = message.contains("-45061")
+                || message.contains("-29004")
                 || message.contains("not provisioned")
                 || message.contains("reprovision")
                 || message.contains("(-2)")
@@ -589,10 +590,19 @@ anisette_provider_after = <<'SWIFT'
         // When the user has not set a custom identity, use the Mac identity
         // the active anisette server reports. This keeps provisioning and
         // GrandSlam login consistent when the server changes its model.
+        let currentMacClientInfo = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        let currentMacUserAgent = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
         if headers.clientInfo == nil || headers.clientInfo == AppConstants.Anisette.defaultClientInfo,
            let serverInfo = await fetchServerClientInfo(from: servers[startIndex]) {
             headers.clientInfo = serverInfo.clientInfo
             headers.userAgent = serverInfo.userAgent
+        }
+        // Apple answers `<macOS;` with HTTP 503 and refuses Android ADI clients
+        // (-80046). Never send either spelling.
+        if let client = headers.clientInfo,
+           client.contains("<macOS;") || client.contains("<Android;") || client.hasPrefix("<MacBookPro13,2> <macOS;13.1;22C65>") || client.hasPrefix("<MacBookPro15,1> <Mac OS X;10.15.2;19C57>") {
+            headers.clientInfo = currentMacClientInfo
+            headers.userAgent = currentMacUserAgent
         }
 SWIFT
 
@@ -627,6 +637,21 @@ anisette_helper_after = <<'SWIFT'
               !info.clientInfo.isEmpty, !info.userAgent.isEmpty else {
             return nil
         }
+        let client = info.clientInfo.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Skip servers on Apple's Android ADI library; GrandSlam refuses them
+        // with -80046. Normalize the old `<macOS;` spelling, which Apple now
+        // answers with HTTP 503.
+        if client.contains("<Android;")
+            || client.hasPrefix("<MacBookPro13,2> <macOS;13.1;22C65>")
+            || client.hasPrefix("<MacBookPro15,1> <Mac OS X;10.15.2;19C57>") {
+            return nil
+        }
+        if client.contains("<macOS;") {
+            return ServerClientInfo(
+                clientInfo: "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
+                userAgent: "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+            )
+        }
         return info
     }
 }
@@ -640,6 +665,106 @@ patch(SIDESTORE_ANISETTE_PROVIDER, 'fetchServerClientInfo',
       anisette_provider_before, anisette_provider_after, 'SideStore anisette server client info')
 patch(SIDESTORE_ANISETTE_PROVIDER, 'private static func fetchServerClientInfo',
       anisette_helper_before, anisette_helper_after, 'SideStore anisette client info helper')
+
+# Normalize stale client info in SideStore's anisette config as well, and add a
+# manual Reset Anisette State button to Settings > Advanced > Anisette Servers.
+ANISETTE_CONFIG = File.join(ss, 'SideStore/Core/Anisette/AnisetteConfigManager.swift')
+ANISETTE_SERVER_LIST = File.join(ss, 'AltStore/Settings/AnisetteServerList.swift')
+SIDESTORE_SETTINGS = File.join(ss, 'AltStore/Settings/SettingsViewController.swift')
+
+anisette_config_before = <<'SWIFT'
+        let resolvedClientInfo   = (udClientInfo?.isEmpty == false ? udClientInfo : fileConfig?.clientInfo) ?? AppConstants.Anisette.defaultClientInfo
+        let resolvedUserAgent    = (udUserAgent?.isEmpty == false ? udUserAgent : fileConfig?.userAgent) ?? AppConstants.Anisette.defaultUserAgent
+SWIFT
+
+anisette_config_after = <<'SWIFT'
+        var resolvedClientInfo   = (udClientInfo?.isEmpty == false ? udClientInfo : fileConfig?.clientInfo) ?? AppConstants.Anisette.defaultClientInfo
+        var resolvedUserAgent    = (udUserAgent?.isEmpty == false ? udUserAgent : fileConfig?.userAgent) ?? AppConstants.Anisette.defaultUserAgent
+        // ExtraTools: never send `<macOS;` (Apple answers 503) or the Android ADI
+        // stock identities (-80046). Use the current Mac identity instead.
+        if resolvedClientInfo.contains("<macOS;")
+            || resolvedClientInfo.contains("<Android;")
+            || resolvedClientInfo.hasPrefix("<MacBookPro13,2> <macOS;13.1;22C65>")
+            || resolvedClientInfo.hasPrefix("<MacBookPro15,1> <Mac OS X;10.15.2;19C57>") {
+            resolvedClientInfo = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+            resolvedUserAgent = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
+        }
+SWIFT
+
+reset_adi_button_before = <<'SWIFT'
+                    // Bottom spacing section
+                    Section {
+                        Color.clear
+                            .frame(height: 20)
+                            .listRowBackground(Color.clear)
+                    }
+SWIFT
+
+reset_adi_button_after = <<'SWIFT'
+                    // Extra Tools: manual anisette identity reset for sign-in
+                    // troubleshooting. It clears the saved adi.pb, identifier,
+                    // custom anisette headers and cached headers so the next
+                    // sign-in provisions a fresh identity.
+                    Section {
+                        SwiftUI.Button(role: .destructive) {
+                            onResetAdiPb?()
+                        } label: {
+                            Label("Reset Anisette State", systemImage: "arrow.counterclockwise")
+                        }
+                    } header: {
+                        Text("Troubleshooting")
+                    } footer: {
+                        Text("Clears the saved anisette identity (adi.pb), identifier and custom anisette headers. Use this if Apple refuses sign-in with -45061, -29004 or -2. You may need to sign in to your Apple ID again.")
+                    }
+
+                    // Bottom spacing section
+                    Section {
+                        Color.clear
+                            .frame(height: 20)
+                            .listRowBackground(Color.clear)
+                    }
+SWIFT
+
+reset_adi_handler_before = <<'SWIFT'
+                    onResetAdiPb: { [weak self] in
+                        guard let self = self else { return }
+                        ToastView(text: "Cleared adi.pb!", detailText: "You will need to log back into Apple ID in SideStore.")
+                            .show(in: self)
+                    }
+SWIFT
+
+reset_adi_handler_after = <<'SWIFT'
+                    onResetAdiPb: { [weak self] in
+                        guard let self = self else { return }
+                        let alert = UIAlertController(
+                            title: "Reset Anisette State?",
+                            message: "This clears the saved anisette identity (adi.pb), identifier, custom anisette headers and cached headers. You may need to sign in to your Apple ID again.",
+                            preferredStyle: .alert
+                        )
+                        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                        alert.addAction(UIAlertAction(title: "Reset", style: .destructive) { _ in
+                            Keychain.shared.adiPb = nil
+                            Keychain.shared.identifier = nil
+                            AnisetteConfigManager.shared.resetToDefaults()
+                            SideSignConfigManager.shared.resetToDefaults()
+                            AnisetteDataManager.shared.clearCache()
+                            UserDefaults.standard.removeObject(forKey: "anisetteAdiBlob")
+                            ToastView(text: "Anisette state cleared", detailText: "You may need to sign in to Apple ID again in SideStore.")
+                                .show(in: self)
+                        })
+                        self.present(alert, animated: true)
+                    }
+SWIFT
+
+patch(ANISETTE_CONFIG, 'ExtraTools: never send `<macOS;`',
+      anisette_config_before, anisette_config_after,
+      'SideStore anisette client info normalization')
+patch(ANISETTE_SERVER_LIST, 'Reset Anisette State',
+      reset_adi_button_before, reset_adi_button_after,
+      'SideStore Reset Anisette State button')
+patch(SIDESTORE_SETTINGS, 'Reset Anisette State?',
+      reset_adi_handler_before, reset_adi_handler_after,
+      'SideStore Reset Anisette State handler')
 
 # ------------------------------------------------------ built-in SideStore hooks
 #

@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use isideload::anisette::{AnisetteProvider, remote_v3::RemoteV3AnisetteProvider};
+use idevice::RsdService;
+use idevice::misagent::MisagentClient;
+use isideload::anisette::{AnisetteClientInfo, AnisetteProvider, remote_v3::RemoteV3AnisetteProvider};
 use isideload::auth::apple_account::{AppToken, AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse};
 use isideload::dev::app_groups::AppGroupsApi;
 use isideload::dev::app_ids::{AppId, AppIdsApi};
@@ -58,32 +60,209 @@ async fn account(request: &Value) -> Result<Account> {
         .ok_or_else(|| "sign in with the Apple ID first".to_string())
 }
 
-async fn anisette(request: &Value, storage_dir: &PathBuf) -> Result<RemoteV3AnisetteProvider> {
+// Anisette v3 server order from BariStore's MIT-licensed engine: macOS-library
+// servers first, then the Windows-library ones. Apple refuses servers on its
+// Android ADI library (-80046), so those are skipped.
+const ANISETTE_SERVERS: &[&str] = &[
+    "https://new.ani.sidestore.io",
+    "https://mac-ani.jkcoxson.com",
+    "https://ani.iloader.app",
+    "https://ani3.stikstore.app",
+    "https://ani2.iloader.app",
+    "https://ani.jkcoxson.com",
+    "https://ani2.stikstore.app",
+    "https://win.ani.sidestore.io",
+];
+
+/// The current Mac identity that SideStore and SideInstaller report. Apple
+/// answers a client info with `<macOS;` with HTTP 503, so use `<Mac OS X;`.
+fn current_mac_info() -> AnisetteClientInfo {
+    AnisetteClientInfo {
+        client_info: "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+            .to_string(),
+        user_agent: "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)".to_string(),
+    }
+}
+
+fn android_adi(info: &AnisetteClientInfo) -> bool {
+    let client = info.client_info.trim();
+    client.contains("<Android;")
+        || client.starts_with("<MacBookPro13,2> <macOS;13.1;22C65>")
+        || client.starts_with("<MacBookPro15,1> <Mac OS X;10.15.2;19C57>")
+}
+
+fn old_mac_client(info: &AnisetteClientInfo) -> bool {
+    info.client_info.contains("<macOS;")
+}
+
+fn candidate_servers(requested: &str) -> Vec<String> {
+    let requested = requested.trim().trim_end_matches('/');
+    let mut servers = Vec::new();
+    if requested.starts_with("https://") || requested.starts_with("http://") {
+        servers.push(requested.to_string());
+    }
+    for server in ANISETTE_SERVERS {
+        if !servers.iter().any(|item| item == server) {
+            servers.push((*server).to_string());
+        }
+    }
+    servers
+}
+
+fn provider(
+    server: &str,
+    storage_dir: &PathBuf,
+    info: Option<AnisetteClientInfo>,
+) -> Result<RemoteV3AnisetteProvider> {
     std::fs::create_dir_all(storage_dir).map_err(fail("storage folder"))?;
-    // Use the client_info the anisette server currently reports. Hard-coding an
-    // older Mac model on our side causes Apple GrandSlam error -29004 when the
-    // server changes the model it emulates.
     let provider = RemoteV3AnisetteProvider::new(
-        text(request, "anisette_url")?,
+        server,
         Box::new(FsStorage::new(storage_dir.clone())),
         "0".to_string(),
     )
     .map_err(fail("anisette"))?
-    .set_client_info_override(None);
-
-    // If the server's identity changed since the saved state was provisioned,
-    // drop the old anisette state so a fresh identity is provisioned that
-    // matches the current client_info.
-    if let Ok(info) = provider.get_client_info().await {
-        let fingerprint = format!("{}\n{}\n", info.client_info, info.user_agent);
-        let marker = storage_dir.join("ani_client_info");
-        let previous = std::fs::read_to_string(&marker).unwrap_or_default();
-        if previous != fingerprint {
-            let _ = std::fs::remove_file(storage_dir.join("ani_state"));
-            let _ = std::fs::write(&marker, fingerprint);
-        }
-    }
+    .set_client_info_override(info);
     Ok(provider)
+}
+
+/// An anisette identity is provisioned under the server and client info it is
+/// used with. Drop the old state when either changes so provisioning and
+/// GrandSlam login agree (prevents -29004 and -45061).
+fn mark_anisette_identity(storage_dir: &PathBuf, server: &str, info: &AnisetteClientInfo) {
+    let fingerprint = format!("{server}\n{}\n{}\n", info.client_info, info.user_agent);
+    let marker = storage_dir.join("ani_client_info");
+    let previous = std::fs::read_to_string(&marker).unwrap_or_default();
+    if previous != fingerprint {
+        let _ = std::fs::remove_file(storage_dir.join("ani_state"));
+        let _ = std::fs::write(&marker, fingerprint);
+    }
+}
+
+async fn advertised_info(server: &str, storage_dir: &PathBuf) -> Result<AnisetteClientInfo> {
+    let provider = provider(server, storage_dir, None)?;
+    provider
+        .get_client_info()
+        .await
+        .map_err(fail("anisette client info"))
+}
+
+fn clear_anisette_files(storage_dir: &PathBuf) {
+    for name in ["ani_state", "ani_client_info", "anisette-route"] {
+        let _ = std::fs::remove_file(storage_dir.join(name));
+    }
+}
+
+fn save_route(storage_dir: &PathBuf, server: &str, current_mac: bool) {
+    let claim = if current_mac { "current-mac" } else { "advertised" };
+    let _ = std::fs::write(
+        storage_dir.join("anisette-route"),
+        format!("{server}\n{claim}\n"),
+    );
+}
+
+fn saved_route(storage_dir: &PathBuf) -> Option<(String, bool)> {
+    let text = std::fs::read_to_string(storage_dir.join("anisette-route")).ok()?;
+    let mut lines = text.lines();
+    let server = lines.next()?.trim().to_string();
+    if server.is_empty() {
+        return None;
+    }
+    let claim = lines.next().unwrap_or("advertised").trim();
+    Some((server, claim == "current-mac"))
+}
+
+fn refused_client_or_identity(error: &str) -> bool {
+    error.contains("503")
+        || error.contains("-80045")
+        || error.contains("-80046")
+        || error.contains("-23782")
+        || error.contains("-22410")
+}
+
+fn identity_needs_reset(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    error.contains("-45061")
+        || error.contains("-29004")
+        || error.contains("(-2)")
+        || lower.contains("not provisioned")
+        || lower.contains("incorrectlyprovisioned")
+}
+
+fn wrong_password(error: &str) -> bool {
+    error.contains("-20101") || error.contains("-20970") || error.contains("-22406")
+}
+
+fn provider_for_claim(
+    server: &str,
+    storage_dir: &PathBuf,
+    advertised: &AnisetteClientInfo,
+    use_current_mac: bool,
+) -> Result<(RemoteV3AnisetteProvider, AnisetteClientInfo)> {
+    let force_current = use_current_mac || old_mac_client(advertised);
+    let info = if force_current {
+        current_mac_info()
+    } else {
+        advertised.clone()
+    };
+    mark_anisette_identity(storage_dir, server, &info);
+    let provider = provider(
+        server,
+        storage_dir,
+        if force_current { Some(info.clone()) } else { None },
+    )?;
+    Ok((provider, info))
+}
+
+async fn login_attempt(
+    provider: RemoteV3AnisetteProvider,
+    email: &str,
+    password: &str,
+    events: Events,
+) -> Result<(AppleAccount, AppToken, String)> {
+    let code_events = events.clone();
+    let two_factor = move |params: TwoFactorCallbackParams| {
+        let events = code_events.clone();
+        async move {
+            let numbers: Vec<Value> = params
+                .numbers
+                .iter()
+                .map(|n| json!({ "id": n.id, "label": n.number_with_dial_code }))
+                .collect();
+            let answer = tokio::task::block_in_place(|| {
+                events.ask(json!({
+                    "event": "2fa",
+                    "error": params.last_error,
+                    "numbers": numbers,
+                }))
+            });
+            Ok(match answer.split_once(':') {
+                Some(("code", code)) => TwoFactorCallbackResponse::SubmitCode(code.to_string()),
+                Some(("sms", id)) => match id.parse() {
+                    Ok(id) => TwoFactorCallbackResponse::SendSms(id),
+                    Err(_) => TwoFactorCallbackResponse::Abort,
+                },
+                _ => TwoFactorCallbackResponse::Abort,
+            })
+        }
+    };
+
+    let mut apple = AppleAccount::builder(email)
+        .anisette_provider(provider)
+        .login(password, two_factor)
+        .await
+        .map_err(fail("Apple sign-in"))?;
+    let token = apple
+        .get_app_token("xcode.auth")
+        .await
+        .map_err(fail("get the developer session token"))?;
+    let adsid = apple
+        .spd
+        .as_ref()
+        .and_then(|spd| spd.get("adsid"))
+        .and_then(|value| value.as_string())
+        .map(str::to_string)
+        .ok_or_else(|| "Apple sign-in did not return an account identifier".to_string())?;
+    Ok((apple, token, adsid))
 }
 
 async fn first_team(session: &mut DeveloperSession) -> Result<DeveloperTeam> {
@@ -167,51 +346,102 @@ pub async fn sign_in(request: &Value, events: Events) -> Result<Value> {
     let email = text(request, "email")?.to_string();
     let password = text(request, "password")?;
     let storage_dir = PathBuf::from(text(request, "storage_dir")?);
-    let anisette = anisette(request, &storage_dir).await?;
+    let requested = request["anisette_url"].as_str().unwrap_or("");
+    let servers = candidate_servers(requested);
+    let saved = saved_route(&storage_dir);
+    let mut last_error = "Apple sign-in failed".to_string();
+    let mut signed_in = None;
 
-    let code_events = events.clone();
-    let two_factor = move |params: TwoFactorCallbackParams| {
-        let events = code_events.clone();
-        async move {
-            let numbers: Vec<Value> = params
-                .numbers
-                .iter()
-                .map(|n| json!({ "id": n.id, "label": n.number_with_dial_code }))
-                .collect();
-            let answer = tokio::task::block_in_place(|| {
-                events.ask(json!({
-                    "event": "2fa",
-                    "error": params.last_error,
-                    "numbers": numbers,
-                }))
-            });
-            Ok(match answer.split_once(':') {
-                Some(("code", code)) => TwoFactorCallbackResponse::SubmitCode(code.to_string()),
-                Some(("sms", id)) => match id.parse() {
-                    Ok(id) => TwoFactorCallbackResponse::SendSms(id),
-                    Err(_) => TwoFactorCallbackResponse::Abort,
-                },
-                _ => TwoFactorCallbackResponse::Abort,
-            })
+    // Sign-in rotates between the advertised client info and the current Mac
+    // claim, and across anisette servers, when Apple refuses the client or
+    // identity (HTTP 503, -80045/-80046/-23782/-22410). Credential errors stop
+    // at once so repeated attempts do not risk an account lock.
+    'servers: for server in servers {
+        let advertised = match advertised_info(&server, &storage_dir).await {
+            Ok(info) => {
+                if android_adi(&info) {
+                    last_error = format!(
+                        "The anisette server {server} runs Apple's Android ADI library; \
+                         Apple refuses that (-80046). Choose another server in Settings."
+                    );
+                    continue;
+                }
+                info
+            }
+            Err(error) => {
+                last_error = error;
+                continue;
+            }
+        };
+
+        let mut claims = Vec::new();
+        if let Some((saved_server, saved_claim)) = &saved
+            && saved_server == &server
+        {
+            claims.push(*saved_claim);
         }
-    };
+        for claim in [false, true] {
+            if !claims.contains(&claim) {
+                claims.push(claim);
+            }
+        }
 
-    let mut apple = AppleAccount::builder(&email)
-        .anisette_provider(anisette)
-        .login(password, two_factor)
-        .await
-        .map_err(fail("Apple sign-in"))?;
-    let token = apple
-        .get_app_token("xcode.auth")
-        .await
-        .map_err(fail("get the developer session token"))?;
-    let adsid = apple
-        .spd
-        .as_ref()
-        .and_then(|spd| spd.get("adsid"))
-        .and_then(|value| value.as_string())
-        .map(str::to_string)
-        .ok_or_else(|| "Apple sign-in did not return an account identifier".to_string())?;
+        for use_current_mac in claims {
+            // Never send the old `<macOS;` spelling that Apple now answers 503.
+            if old_mac_client(&advertised) && !use_current_mac {
+                continue;
+            }
+            let (provider, _info) =
+                match provider_for_claim(&server, &storage_dir, &advertised, use_current_mac) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        last_error = error;
+                        continue;
+                    }
+                };
+            match login_attempt(provider, &email, password, events.clone()).await {
+                Ok(result) => {
+                    save_route(&storage_dir, &server, use_current_mac);
+                    signed_in = Some(result);
+                    break 'servers;
+                }
+                Err(error) => {
+                    let lower = error.to_lowercase();
+                    if wrong_password(&error)
+                        || lower.contains("cancel")
+                        || lower.contains("abort")
+                    {
+                        return Err(error);
+                    }
+                    if identity_needs_reset(&error) {
+                        // Drop the stale identity once and provision a fresh one
+                        // on the same server and claim.
+                        clear_anisette_files(&storage_dir);
+                        if let Ok((provider, _)) =
+                            provider_for_claim(&server, &storage_dir, &advertised, use_current_mac)
+                            && let Ok(result) =
+                                login_attempt(provider, &email, password, events.clone()).await
+                        {
+                            save_route(&storage_dir, &server, use_current_mac);
+                            signed_in = Some(result);
+                            break 'servers;
+                        }
+                        last_error = error;
+                        continue;
+                    }
+                    if refused_client_or_identity(&error) {
+                        last_error = error;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    let Some((apple, token, adsid)) = signed_in else {
+        return Err(last_error);
+    };
 
     let mut session = DeveloperSession::new(
         token.clone(),
@@ -249,7 +479,8 @@ pub async fn sign_in(request: &Value, events: Events) -> Result<Value> {
 }
 
 /// Rebuilds the developer session from a token saved in the iOS Keychain.
-/// No password is needed or accepted here.
+/// No password is needed or accepted here. Reuses the server and client-info
+/// claim that issued the token when that route is saved.
 pub async fn restore_session(request: &Value) -> Result<Value> {
     let slot = text(request, "slot")?.to_string();
     let email = text(request, "email")?.to_string();
@@ -258,10 +489,24 @@ pub async fn restore_session(request: &Value) -> Result<Value> {
     let duration = request["duration"].as_u64().unwrap_or(0);
     let expiry = request["expiry"].as_u64().unwrap_or(0);
     let storage_dir = PathBuf::from(text(request, "storage_dir")?);
-    let anisette = anisette(request, &storage_dir).await?;
+    let requested = request["anisette_url"].as_str().unwrap_or("");
+    let route = saved_route(&storage_dir).or_else(|| {
+        candidate_servers(requested)
+            .into_iter()
+            .next()
+            .map(|server| (server, false))
+    });
+    let Some((server, use_current_mac)) = route else {
+        return Err("no anisette server is configured".to_string());
+    };
+    let advertised = advertised_info(&server, &storage_dir)
+        .await
+        .unwrap_or_else(|_| current_mac_info());
+    let (provider, _) =
+        provider_for_claim(&server, &storage_dir, &advertised, use_current_mac)?;
 
     let apple = AppleAccount::builder(&email)
-        .anisette_provider(anisette)
+        .anisette_provider(provider)
         .build()
         .await
         .map_err(fail("restore Apple session"))?;
@@ -280,6 +525,7 @@ pub async fn restore_session(request: &Value) -> Result<Value> {
         .await
         .map_err(|error| format!("{error}. The saved session may have expired; sign in again."))?;
     let info = team_info(&mut session, &team).await;
+    save_route(&storage_dir, &server, use_current_mac);
     accounts().lock().await.insert(
         slot,
         Account {
@@ -303,6 +549,61 @@ pub async fn restore_session(request: &Value) -> Result<Value> {
 pub async fn sign_out(request: &Value) -> Result<Value> {
     accounts().lock().await.remove(text(request, "slot")?);
     Ok(Value::Null)
+}
+
+/// Manual "Reset Anisette State": removes the saved anisette identity and
+/// route, so the next sign-in provisions a fresh identity.
+pub async fn reset_anisette(request: &Value) -> Result<Value> {
+    let storage_dir = PathBuf::from(text(request, "storage_dir")?);
+    clear_anisette_files(&storage_dir);
+    Ok(json!({ "cleared": true }))
+}
+
+/// Quick profile refresh: downloads a fresh provisioning profile for the
+/// existing App ID (same certificate) and installs it through misagent, so the
+/// app's expiry is extended without signing or uploading the IPA again.
+pub async fn refresh_profile(request: &Value) -> Result<Value> {
+    let account = account(request).await?;
+    let bundle_id = text(request, "bundle_id")?;
+    let mut session = account.session.clone();
+    let team = account.team.clone();
+    let suffix = format!(".{}", team.team_id);
+    let identifier = if bundle_id.ends_with(&suffix) {
+        bundle_id.to_string()
+    } else {
+        format!("{bundle_id}{suffix}")
+    };
+    let known = session
+        .list_app_ids(&team, None)
+        .await
+        .map_err(fail("list App IDs"))?
+        .app_ids;
+    let app_id = known
+        .into_iter()
+        .find(|id| id.identifier == identifier)
+        .ok_or_else(|| {
+            format!("No App ID {identifier} under this Apple ID. Sign and install the app once first.")
+        })?;
+    let profile = session
+        .download_team_provisioning_profile(&team, &app_id, None)
+        .await
+        .map_err(fail("download provisioning profile"))?;
+    let slice: &[u8] = profile.encoded_profile.as_ref();
+    let bytes = slice.to_vec();
+    let mut tunnel = device::tunnel(text(request, "host")?, text(request, "pairing_path")?).await?;
+    let mut misagent = MisagentClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.rsd)
+        .await
+        .map_err(fail("profile service"))?;
+    misagent
+        .install(bytes.clone())
+        .await
+        .map_err(fail("install provisioning profile"))?;
+    Ok(json!({
+        "bundle_id": bundle_id,
+        "app_id": identifier,
+        "profile_bytes": bytes.len(),
+        "expires": format!("{:?}", profile.date_expire),
+    }))
 }
 
 /// Signs `ipa_path` for the paired iPhone, installs it over the tunnel and

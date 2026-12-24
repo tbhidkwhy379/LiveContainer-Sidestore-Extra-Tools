@@ -21,7 +21,8 @@ final class AppleSession: ObservableObject {
     static let theirs = AppleSession(slot: "theirs")
 
     nonisolated static let anisetteKey = "ExtraToolsAnisetteURL"
-    nonisolated static let defaultAnisetteURL = "https://ani.iloader.app"
+    // macOS-library server first in the MIT BariStore anisette order.
+    nonisolated static let defaultAnisetteURL = "https://new.ani.sidestore.io"
     static var anisetteURL: String {
         let stored = UserDefaults.standard.string(forKey: anisetteKey) ?? ""
         return stored.isEmpty ? defaultAnisetteURL : stored
@@ -189,6 +190,24 @@ final class AppleSession: ObservableObject {
 
     func forgetAccount() async {
         await signOut(forget: true)
+    }
+
+    /// Clears the saved anisette identity and route for this slot, so the next
+    /// sign-in provisions a fresh identity. It keeps the Apple ID and keychain
+    /// token; use Sign Out or Forget Account to remove those.
+    func resetAnisetteState() async -> String {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            _ = try await Bridge.run([
+                "op": "reset_anisette",
+                "slot": slot,
+                "storage_dir": storageDirectory.path,
+            ])
+            return "Anisette state cleared. Sign in again if Apple still refuses the sign-in."
+        } catch {
+            return "Could not reset the anisette state: \(error.localizedDescription)"
+        }
     }
 
     private func apply(email: String, teamID: String?, teamName: String, isFree: Bool) {

@@ -62,7 +62,8 @@ ruby scripts/integrate-extratools.rb
 
 `et_call(request_json, callback, context)` returns `{"ok", "result" | "error"}`;
 free it with `et_free`. Operations: `signin`, `restore_session`, `signout`,
-`pair_host`, `install`, `apps`, `enable_memory`, `apply_entitlements`,
+`reset_anisette`, `pair_host`, `install`, `refresh_profile`, `apps`,
+`pairing_apps`, `pairing_write`, `enable_memory`, `apply_entitlements`,
 `location_set`, `location_clear`. The callback receives events (`progress`,
 `2fa`, `certificates`, `advertise`, `pin`) and returns a `strdup`'d answer. Add
 an operation in `dispatch` in `lib.rs`.
@@ -94,10 +95,10 @@ Passwords are never stored. `theirs` stays memory-only.
 - Long-running state lives in shared model objects, so tab switches don't cancel it.
 - Do not fake success. Say what a feature needs.
 - Never save or log an Apple ID password. Never revoke a certificate without asking.
-- SideInstaller (no binary distribution, non-commercial) and siboot (no licence)
-  are design references only. Do not copy their code. `tools.zip` contained only a
-  generic adapter for an installed siboot package, no implementation code; nothing
-  from it was copied and the archive was removed.
+- SideInstaller (non-commercial) files in `tools.zip` are not copied. Only the
+  MIT-licensed BariStore engine behaviors are adapted as original code and
+  attributed in `Licenses/THIRD_PARTY_NOTICES.md` (license in
+  `Licenses/BariStore-MIT.txt`). The archive itself is removed before commit.
 - Shell scripts use `set -euo pipefail` and report failures as `::error` annotations.
 
 ## Constraints and gotchas
@@ -125,9 +126,14 @@ Passwords are never stored. `theirs` stays memory-only.
   49152). EMProxy's 51820 is UDP.
 - **Pairing identity:** each self-pairing uses a unique sending host, pairing
   identifier and UDID so it does not collide with siboot or older known hosts.
-- **Anisette:** bridge uses server `/v3/client_info` (`set_client_info_override(None)`)
-  and drops `ani_state` when that identity changes. SideSign retries once with a
-  fresh blob on `-45061` / `-2`; SideStore reads `/v3/client_info` for its headers.
+- **Anisette:** bridge rotates macOS-library anisette servers, skips Android ADI
+  servers (`-80046`), drops `ani_state` when the server or client info changes,
+  and rotates advertised/current-Mac client-info claims on the retryable
+  `-29004`/`-45061`/`-2` errors. The current Mac identity is
+  `<MacBookPro18,3> <Mac OS X;26.6;25F84> ...`; never send `<macOS;` (HTTP 503).
+  SideSign/SideStore retry once with a fresh blob on `-45061`/`-29004`/`-2`, and
+  SideStore Settings has a manual Reset Anisette State button. Extra Tools
+  Settings has a matching Reset Anisette State button for the bridge identity.
 - **Pairing handoff:** write `ALTPairingFile.mobiledevicepairing` to SideStore's
   Documents; SideStore migrates it and selects the protocol. The integration
   script removes SideStore's stale `isPairingReset` guards so a saved file always

@@ -24,6 +24,7 @@ struct PairingView: View {
                 SelfPairingCard(controller: controller)
                 setupCard
                 actionsCard
+                PairingAppsCard(controller: controller)
                 if !controller.files.isEmpty {
                     filesCard
                 }

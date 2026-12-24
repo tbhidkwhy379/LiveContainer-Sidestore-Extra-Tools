@@ -49,7 +49,7 @@ pairing location, repository link and licences.
   is deleted when you tap **Done**. With **Use my saved Apple ID** on (default),
   their app is signed with your saved Keychain token instead.
 - A signing key and anisette state are stored in the app's private folder. The
-  anisette server (default `ani.iloader.app`, changeable) receives device
+  anisette server (default `new.ani.sidestore.io`, changeable) receives device
   identifiers, never the Apple ID or password.
 
 ### Bundled WireGuard profile
@@ -178,11 +178,15 @@ Thank you to the LiveContainer and SideStore maintainers and contributors.
 | `LICENSE` | Full GNU AGPL-3.0 text for this project |
 | `Licenses/LiveContainer-LICENSE` | Original LiveContainer `LICENSE` |
 | `Licenses/SideStore-LICENSE` | Original LiveContainer/SideStore `LICENSE` |
+| `Licenses/BariStore-MIT.txt` | MIT license for adapted BariStore engine behaviors |
 | `Licenses/THIRD_PARTY_NOTICES.md` | Attribution and modification list |
 
 This project, including Extra Tools, is AGPL-3.0. The bridge links `idevice` and
-`isideload` (MIT) and their dependencies; see `bridge/Cargo.lock`. No code from
-SideInstaller or siboot is included.
+`isideload` (MIT) and their dependencies; see `bridge/Cargo.lock`. Small original
+implementations of MIT-licensed BariStore engine behaviors (anisette server
+rotation and reset, quick provisioning-profile refresh, pairing-file app writer)
+are included and attributed in `Licenses/THIRD_PARTY_NOTICES.md`. No code from
+SideInstaller or the non-commercial files in `tools.zip` is included.
 
 ---
 
@@ -212,9 +216,9 @@ SideInstaller or siboot is included.
 - `Payload/LiveContainer.app/Frameworks/ExtraToolsBridge.dylib`.
 - `Payload/LiveContainer.app/Loopback.conf` and `SideStore.conf`.
 
-**Not included:** any alternative tunnel or sideload helper, `siboot`,
-`a-Shell mini`, `LocalDevVPN`, an `Install` tab, a `My apps` tab, or an
-unofficial-site warning.
+**Not included:** any alternative tunnel or sideload helper, `siboot` or
+SideInstaller code, `a-Shell mini`, `LocalDevVPN`, an `Install` tab, a `My apps`
+tab, or an unofficial-site warning.
 
 ---
 
