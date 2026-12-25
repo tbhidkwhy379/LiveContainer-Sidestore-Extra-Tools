@@ -18,20 +18,27 @@ ARCHIVE="$BUILD/Host.xcarchive"
 APP_NAME="LiveContainer"
 IPA="$ROOT/UnifiedSideloadHost.ipa"
 
-rm -rf "$BUILD"
+# Turn each line on stdin into a run annotation. "%" and CR must be escaped.
+annotate() {
+  local title="$1" line
+  while IFS= read -r line; do
+    line="${line//%/%25}"
+    line="${line//$'\r'/%0D}"
+    echo "::error title=$title::$line"
+  done
+}
+
+# zip updates an existing archive in place, so remove the old .ipa first or a
+# local rebuild keeps files that are no longer in Payload/.
+rm -rf "$BUILD" "$IPA"
 mkdir -p "$BUILD" "$LC/Resources"
 
-echo "==> [1/3] Bundle Loopback.conf and SideStore.conf"
+echo "==> [1/6] Bundle Loopback.conf and SideStore.conf"
 cp "$ROOT/Configs/Loopback.conf" "$LC/Resources/Loopback.conf"
 cp "$ROOT/Configs/SideStore.conf" "$LC/Resources/SideStore.conf"
-test -f "$LC/Resources/Loopback.conf" || { echo "error: Loopback.conf not copied" >&2; exit 1; }
 
-# SideStore is built from the pinned source first, so a source error stops the
-# run before the slow host archive.
-echo "==> [1b/3] Build the built-in SideStore"
-bash "$ROOT/scripts/build-sidestore.sh"
-
-echo "==> [2/3] Add Extra Tools to the host target"
+# The integration patches both upstream trees, so it runs before either build.
+echo "==> [2/6] Add Extra Tools to the host target and patch SideStore"
 gem install xcodeproj --no-document
 
 # Keep the output of the project edit. On failure, the last lines go into the
@@ -44,16 +51,11 @@ if ruby "$ROOT/scripts/integrate-extratools.rb" 2>&1 | tee "$INTEGRATE_LOG"; the
 else
   INTEGRATE_STATUS=$?
   echo "error: the project edit failed with exit code $INTEGRATE_STATUS" >&2
-  tail -n 8 "$INTEGRATE_LOG" | while IFS= read -r line; do
-    line="${line//\%/%25}"
-    line="${line//$'\r'/%0D}"
-    line="${line//$'\n'/%0A}"
-    echo "::error title=integrate-extratools::$line"
-  done
+  tail -n 8 "$INTEGRATE_LOG" | annotate integrate-extratools
   exit "$INTEGRATE_STATUS"
 fi
 
-echo "==> [3/3] Archive unsigned"
+echo "==> [3/5] Archive unsigned"
 LOG="$BUILD/xcodebuild.log"
 if xcodebuild archive \
   -project "$LC/LiveContainer.xcodeproj" \
@@ -77,22 +79,14 @@ else
   # Put the first real compiler errors in the run annotations, so the log is
   # readable without a GitHub sign-in.
   grep -m 10 -E "error:|The following build commands failed" "$LOG" \
-    | while IFS= read -r line; do
-        line="${line//\%/%25}"
-        line="${line//$'\r'/%0D}"
-        line="${line//$'\n'/%0A}"
-        echo "::error title=xcodebuild::$line"
-      done
+    | annotate xcodebuild || true
   exit "$STATUS"
 fi
 
 APP="$ARCHIVE/Products/Applications/$APP_NAME.app"
 test -d "$APP" || { echo "error: $APP not in the archive" >&2; exit 1; }
 
-echo "==> [3b/3] Embed the built-in SideStore"
-bash "$ROOT/scripts/embed-sidestore.sh"
-
-echo "==> [3/3] Check the embedded frameworks and the bundle id"
+echo "==> [4/5] Check the embedded frameworks and the bundle id"
 # The app group and the shared code live in these frameworks. A missing one
 # makes the host crash at launch, so stop before packaging.
 for fw in LiveContainerShared LiveContainerSwiftUI; do
@@ -101,21 +95,10 @@ for fw in LiveContainerShared LiveContainerSwiftUI; do
     exit 1
   fi
 done
-if [ ! -f "$APP/Frameworks/SideStoreSupport.framework/SideStoreSupport" ]; then
-  echo "::error title=package::SideStoreSupport.framework is not embedded in the host"
-  exit 1
-fi
-if [ ! -f "$APP/Frameworks/SideStoreApp.framework/SideStore" ]; then
-  echo "::error title=package::the built-in SideStore is not embedded in the host"
-  exit 1
-fi
-test -f "$APP/Frameworks/SideStoreApp.framework/LCAppInfo.plist" \
-  || { echo "::error title=package::SideStoreApp LCAppInfo.plist is missing"; exit 1; }
-
 # All upstream extensions must stay in the host. If one is missing, the
 # Shortcut action or share flow breaks at runtime.
 PLUGINS="$APP/PlugIns"
-for appex in LiveProcess.appex LaunchAppExtension.appex ShareExtension.appex LiveWidgetExtension.appex; do
+for appex in LiveProcess.appex LaunchAppExtension.appex ShareExtension.appex; do
   if [ ! -d "$PLUGINS/$appex" ]; then
     echo "::error title=package::$appex is missing from PlugIns/"
     ls "$PLUGINS" 2>/dev/null || true
@@ -123,6 +106,17 @@ for appex in LiveProcess.appex LaunchAppExtension.appex ShareExtension.appex Liv
   fi
 done
 echo "==> PlugIns present: $(ls "$PLUGINS")"
+
+# On-device signing relies on these two identifiers. Warn, so a change upstream
+# is visible in the run before someone's install fails.
+plist_id() { /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$1/Info.plist"; }
+HOST_ID="$(plist_id "$APP")"
+for appex in "$PLUGINS"/*.appex; do
+  case "$(plist_id "$appex")" in
+    "$HOST_ID".*) ;;
+    *) echo "::warning title=signing::$(basename "$appex") is not under $HOST_ID; on-device signing will reject it" ;;
+  esac
+done
 
 PLIST="$APP/Info.plist"
 test -f "$PLIST" || { echo "error: $PLIST not found" >&2; exit 1; }
@@ -137,27 +131,65 @@ case "$BUNDLE_ID" in
     ;;
 esac
 
-echo "==> [3/3] Add local network keys to the app"
-LAN_NOTE="Finds another iPhone nearby so you can send an .ipa to it."
+echo "    Add local network keys to the app"
+LAN_NOTE="Pairs with a nearby iPhone to install apps on it, and reaches this iPhone through the loopback tunnel."
 /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string $LAN_NOTE" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription $LAN_NOTE" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _sideloadhost._tcp" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :NSBonjourServices:0 _sideloadhost._tcp" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _remotepairing-pairable-host._tcp" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :NSBonjourServices:0 _remotepairing-pairable-host._tcp" "$PLIST"
 
 # The signing tool puts the app group entitlement on the app. An unsigned
 # build has no entitlement at all, so also name the group in Info.plist, as
-# upstream's own CI does. Extra Tools falls back to Documents without it.
+# upstream's own CI does. Without a granted group SideStore cannot open its
+# database.
 /usr/libexec/PlistBuddy -c "Add :ALTAppGroups array" "$PLIST" 2>/dev/null || true
-/usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.unifiedsideload.host" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.unifiedsideload.host" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :ALTAppGroups:0 string group.com.SideStore.SideStore" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :ALTAppGroups:0 group.com.SideStore.SideStore" "$PLIST"
 
-echo "    app group note: the installer must sign the app with group.com.SideStore.SideStore"
+echo "    app group: ALTAppGroups names group.com.SideStore.SideStore"
+
+# Extra Tools keeps the app alive in the background with location updates while
+# pairing, refreshing and simulating a location. Make sure the background mode
+# and the location permission strings name Extra Tools.
+LOCATION_NOTE="Extra Tools uses location updates to keep the app alive in the background during pairing, refreshes and simulated location sessions."
+for key in NSLocationWhenInUseUsageDescription NSLocationAlwaysAndWhenInUseUsageDescription NSLocationUsageDescription; do
+  /usr/libexec/PlistBuddy -c "Add :$key string $LOCATION_NOTE" "$PLIST" 2>/dev/null \
+    || /usr/libexec/PlistBuddy -c "Set :$key $LOCATION_NOTE" "$PLIST"
+done
+if ! /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST" 2>/dev/null | grep -q "location"; then
+  /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string location" "$PLIST" 2>/dev/null || true
+fi
+echo "    background mode: location, with location permission strings"
+
+echo "    Build the Extra Tools bridge (Rust)"
+bash "$ROOT/scripts/build-bridge.sh" "$APP"
+
+echo "    Sign the host ad hoc with its resolved App Group entitlement"
+HOST_ENTITLEMENTS="$BUILD/Host.adhoc.entitlements"
+sed -e 's|\$(DEVELOPMENT_TEAM)|AAAAA11111|g' \
+  -e 's|\$(AppIdentifierPrefix)|AAAAA11111.|g' \
+  -e "s|\$(PRODUCT_BUNDLE_IDENTIFIER)|$BUNDLE_ID|g" \
+  -e 's|\$(APP_GROUP_SIDESTORE)|group.com.SideStore.SideStore|g' \
+  -e 's|\$(APP_GROUP_ALTSTORE)|group.com.rileytestut.AltStore|g' \
+  "$LC/entitlements.xml" > "$HOST_ENTITLEMENTS"
+plutil -lint "$HOST_ENTITLEMENTS" >/dev/null
+
+# Sign nested code first, then the host.
+for item in \
+  "$APP"/Frameworks/*.dylib \
+  "$APP"/Frameworks/*.framework \
+  "$APP"/PlugIns/*.appex
+do
+  [ -e "$item" ] || continue
+  codesign --force --sign - "$item" >/dev/null
+done
+codesign --force --sign - --entitlements "$HOST_ENTITLEMENTS" "$APP"
 
 rm -rf "$BUILD/Payload"
 mkdir -p "$BUILD/Payload"
 cp -R "$APP" "$BUILD/Payload/$APP_NAME.app"
-rm -rf "$BUILD/Payload/$APP_NAME.app/_CodeSignature"
 ( cd "$BUILD" && zip -qry "$IPA" Payload )
 echo "==> Wrote $IPA"
 unzip -l "$IPA" | tail -5

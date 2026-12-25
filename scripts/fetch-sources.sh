@@ -13,17 +13,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fetch() {
   local name="$1" repo="$2" sha="$3" dest="$4"
   echo "==> $name"
-  if [ -d "$dest/.git" ]; then
-    git -C "$dest" fetch --depth 1 origin "$sha"
-    git -C "$dest" checkout --detach "$sha"
-  else
+  if [ ! -d "$dest/.git" ]; then
     rm -rf "$dest"
     mkdir -p "$(dirname "$dest")"
     git init -q "$dest"
     git -C "$dest" remote add origin "$repo"
-    git -C "$dest" fetch --depth 1 origin "$sha"
-    git -C "$dest" checkout --detach "$sha"
   fi
+  git -C "$dest" fetch --depth 1 origin "$sha"
+  git -C "$dest" checkout --detach "$sha"
   local head
   head="$(git -C "$dest" rev-parse HEAD)"
   if [ "$head" != "$sha" ]; then
@@ -35,12 +32,9 @@ fetch() {
 
 fetch LiveContainer "$LIVECONTAINER_REPO" "$LIVECONTAINER_SHA" \
   "$ROOT/Sources/LiveContainer/Upstream"
-fetch SideStore "$SIDESTORE_REPO" "$SIDESTORE_SHA" \
-  "$ROOT/Sources/SideStore/Upstream"
 
 echo "==> Submodules"
-# LiveContainer: fishhook + litehook. SideStore: minimuxer + SideSign.
+# LiveContainer: fishhook + litehook.
 git -C "$ROOT/Sources/LiveContainer/Upstream" submodule update --init --recursive --depth 1
-git -C "$ROOT/Sources/SideStore/Upstream" submodule update --init --recursive --depth 1
 
 echo "==> Done"

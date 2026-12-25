@@ -6,3 +6,6 @@ DerivedData/
 Sources/*/Upstream/
 .DS_Store
 __pycache__/
+
+# Rust build output
+bridge/target/

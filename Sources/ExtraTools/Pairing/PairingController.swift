@@ -15,21 +15,16 @@ final class PairingController: ObservableObject {
     @Published private(set) var sideStorePath: String = ""
     @Published var errorMessage: String?
     @Published var lastAction: String?
+    /// Cached by `refresh()`, so view updates do not hit the file system.
+    @Published private(set) var isReadyForSideStore = false
 
     private let store = PairingStore.shared
-
-    var isReadyForSideStore: Bool {
-        !files.isEmpty && store.sideStoreDocuments.map { FileManager.default.fileExists(atPath: $0.path) } == true
-    }
-
-    var preferredKind: PairingFileKind {
-        if files.contains(where: { $0.kind == .remoteRP }) { return .remoteRP }
-        return .lockdown
-    }
 
     func refresh() {
         files = store.installedFiles()
         sideStorePath = store.sideStoreTargetDescription
+        isReadyForSideStore = !files.isEmpty
+            && store.sideStoreDocuments.map { FileManager.default.fileExists(atPath: $0.path) } == true
     }
 
     /// Imports a pairing file from the document picker or a share.
@@ -44,16 +39,16 @@ final class PairingController: ObservableObject {
             guard let inspection = PairingFileParser.inspect(data) else {
                 throw PairingFileError.notAPairingFile
             }
-            _ = try store.install(data, kind: inspection.kind)
+            try store.install(data, kind: inspection.kind)
             lastAction = "Imported \(inspection.kind.displayName) pairing file."
             errorMessage = nil
             refresh()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 
-    /// Copies the stored pairing file into SideStore again and reloads it.
+    /// Copies the stored pairing file into SideStore again.
     func useInSideStore() {
         do {
             let count = try store.pushMirrorToSideStore()
@@ -61,18 +56,20 @@ final class PairingController: ObservableObject {
             errorMessage = nil
             refresh()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 
-    func removeAll() {
+    /// Removes every saved pairing file. Only call with `confirmed: true` after
+    /// the user explicitly confirms Reset / Unpair in the UI.
+    func removeAll(confirmed: Bool = false) {
         do {
-            try store.removeAll()
-            lastAction = "Pairing files removed."
+            try store.removeAll(confirmed: confirmed)
+            lastAction = "Pairing files removed (Reset / Unpair)."
             errorMessage = nil
             refresh()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            errorMessage = error.localizedDescription
         }
     }
 }

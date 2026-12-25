@@ -11,9 +11,11 @@ Sources/SideStore/Upstream       LiveContainer/SideStore, LiveContainerSupport b
 Sources/ExtraTools/              Extra Tools module, original code (AGPL-3.0)
 ```
 
-Nothing in `Upstream/` is edited by hand. The only upstream edits are the two
-exact-match patches in `scripts/integrate-extratools.rb` (one tab identifier,
-one tab view entry). Both fail the build if the pinned text changes.
+Nothing in `Upstream/` is edited by hand. The only upstream source edits are the
+exact-match patches in `scripts/integrate-extratools.rb`: one tab identifier,
+one tab view entry, three crash guards for builds without an app group, and two
+SideStore hooks (database save guard, anisette handoff). Each fails the build if
+the pinned text changes.
 
 `ExtraTools/` is not fetched and is not copied from another project. It is the
 original module of this repository.

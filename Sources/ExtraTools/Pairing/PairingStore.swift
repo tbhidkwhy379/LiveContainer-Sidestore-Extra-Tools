@@ -8,27 +8,26 @@
 //  One pairing file for the whole host. The built-in SideStore keeps its data
 //  in `<LC home>/Documents/SideStore`, and its pairing files live in that
 //  container's Documents folder. Extra Tools writes there first, keeps a mirror
-//  in its own Documents folder for safe keeping, and then posts a Darwin
-//  notification so SideStore can reload without a restart.
+//  in its own Documents folder for safe keeping. SideStore also gets a copy
+//  under its legacy file name, which it migrates at launch and which selects
+//  the pairing protocol.
+//
+//  The pairing is persistent: nothing in Extra Tools removes or overwrites it
+//  after a refresh or a successful pairing. Removal only happens when the user
+//  explicitly taps Reset / Unpair and confirms.
 //
 
 import Foundation
-import CoreFoundation
-
-extension Notification.Name {
-    static let extraToolsPairingDidChange = Notification.Name("ExtraToolsPairingDidChange")
-}
 
 final class PairingStore {
     static let shared = PairingStore()
 
-    /// Darwin notification name. SideStore rebuilds its pairing state when it
-    /// sees this name; a relaunch of the host also picks the change up.
-    static let pairingChangedNotification = CFNotificationName(
-        "com.SideStore.PairingFileChanged" as CFString
-    )
-
     private let fileManager = FileManager.default
+
+    /// `AppConstants.Pairing.legacyPairingFileName` in SideStore.
+    private static let legacyFileName = "ALTPairingFile.mobiledevicepairing"
+    /// SideStore's stale reset flag. A saved file always wins over it.
+    private static let sideStoreResetKey = "isPairingReset"
 
     private init() { }
 
@@ -41,6 +40,12 @@ final class PairingStore {
     /// A second copy that survives a SideStore container reset.
     var mirrorDirectory: URL {
         hostDocuments.appendingPathComponent("ExtraTools/Pairing", isDirectory: true)
+    }
+
+    /// Canonical location of the active remote pairing file in Extra Tools'
+    /// persistent mirror. Self-pairing writes here directly.
+    var remotePairingMirrorURL: URL {
+        mirrorDirectory.appendingPathComponent(PairingFileKind.remoteRP.fileName)
     }
 
     /// SideStore's Documents folder inside the LiveContainer host.
@@ -110,22 +115,37 @@ final class PairingStore {
         return nil
     }
 
+    /// The SideStore copy if there is one, else the mirror.
+    func url(for kind: PairingFileKind) -> URL? {
+        [sideStoreDocuments, mirrorDirectory]
+            .compactMap { $0?.appendingPathComponent(kind.fileName) }
+            .first { fileManager.fileExists(atPath: $0.path) }
+    }
+
+    /// The saved remote pairing file used automatically by app listing,
+    /// entitlements, location and SideStore operations.
+    var activeRemotePairingURL: URL? {
+        url(for: .remoteRP)
+    }
+
+    /// The active saved pairing file: remote pairing first, else lockdown.
+    var activePairingURL: URL? {
+        url(for: .remoteRP) ?? url(for: .lockdown)
+    }
+
+    var lockdownPairingURL: URL? {
+        url(for: .lockdown)
+    }
+
     func data(for kind: PairingFileKind) -> Data? {
-        let directories = [sideStoreDocuments, mirrorDirectory].compactMap { $0 }
-        for directory in directories {
-            let url = directory.appendingPathComponent(kind.fileName)
-            if let data = try? Data(contentsOf: url) {
-                return data
-            }
-        }
-        return nil
+        url(for: kind).flatMap { try? Data(contentsOf: $0) }
     }
 
     // MARK: - Write
 
     /// Validates a file, then writes it to SideStore and to the mirror.
-    @discardableResult
-    func install(_ data: Data, kind: PairingFileKind) throws -> PairingFileInfo {
+    /// Called only by an explicit user action (pair, import, or Use in SideStore).
+    func install(_ data: Data, kind: PairingFileKind) throws {
         guard PairingFileParser.inspect(data) != nil else {
             throw PairingFileError.notAPairingFile
         }
@@ -137,21 +157,15 @@ final class PairingStore {
             if let sideStoreDocuments = self.sideStoreDocuments {
                 try ensureDirectory(sideStoreDocuments)
                 try write(data, to: sideStoreDocuments.appendingPathComponent(kind.fileName))
+                try write(data, to: sideStoreDocuments.appendingPathComponent(Self.legacyFileName))
             }
+            // Clear SideStore's stale reset flag so it sees the saved file.
+            UserDefaults.standard.set(false, forKey: Self.sideStoreResetKey)
         } catch let error as PairingFileError {
             throw error
         } catch {
             throw PairingFileError.writeFailed(error.localizedDescription)
         }
-
-        notifySideStore()
-        return fileInfo(for: kind) ?? PairingFileInfo(
-            kind: kind,
-            url: mirrorDirectory.appendingPathComponent(kind.fileName),
-            modified: Date(),
-            bytes: data.count,
-            deviceUDID: PairingFileParser.inspect(data)?.deviceUDID
-        )
     }
 
     /// Copies the mirror back over SideStore. This is the "Re-pair" action.
@@ -163,49 +177,45 @@ final class PairingStore {
         try ensureDirectory(sideStoreDocuments)
 
         var written = 0
-        for kind in PairingFileKind.allCases {
+        // Reversed, so a remote pairing file is written last and keeps the
+        // legacy name.
+        for kind in PairingFileKind.allCases.reversed() {
             guard let data = data(for: kind), PairingFileParser.inspect(data) != nil else { continue }
             try write(data, to: sideStoreDocuments.appendingPathComponent(kind.fileName))
+            try write(data, to: sideStoreDocuments.appendingPathComponent(Self.legacyFileName))
             written += 1
         }
         guard written > 0 else {
             throw PairingFileError.notAPairingFile
         }
-        notifySideStore()
+        UserDefaults.standard.set(false, forKey: Self.sideStoreResetKey)
+        // Select the record SideStore loads: lockdown below iOS 26.4 or when
+        // it is the only record; RemotePairing otherwise.
+        let hasLockdown = data(for: .lockdown) != nil
+        let hasRemote = data(for: .remoteRP) != nil
+        let protocolName = (hasLockdown && (!IOSVersion.isIOS26_4OrLater || !hasRemote))
+            ? "lockdown"
+            : "rppairing"
+        UserDefaults.standard.set(protocolName, forKey: "activePairingProtocol")
         return written
     }
 
-    func remove(kind: PairingFileKind) throws {
-        for directory in [sideStoreDocuments, mirrorDirectory].compactMap({ $0 }) {
-            let url = directory.appendingPathComponent(kind.fileName)
-            if fileManager.fileExists(atPath: url.path) {
-                try fileManager.removeItem(at: url)
+    /// Explicit Reset / Unpair only. Callers must pass `confirmed: true` after
+    /// the user confirms the destructive action.
+    func removeAll(confirmed: Bool) throws {
+        guard confirmed else {
+            throw PairingFileError.confirmationRequired
+        }
+        let directories = [sideStoreDocuments, mirrorDirectory].compactMap { $0 }
+        for name in PairingFileKind.allCases.map(\.fileName) + [Self.legacyFileName] {
+            for directory in directories {
+                let url = directory.appendingPathComponent(name)
+                if fileManager.fileExists(atPath: url.path) {
+                    try fileManager.removeItem(at: url)
+                }
             }
         }
-        notifySideStore()
-    }
-
-    func removeAll() throws {
-        for kind in PairingFileKind.allCases {
-            try remove(kind: kind)
-        }
-    }
-
-    // MARK: - SideStore reload
-
-    /// Tells SideStore, in its own process, that the pairing file changed.
-    /// Both the Darwin notification and the in-process notification go out, so
-    /// a listener in either place sees the change. SideStore also reads the file
-    /// again the next time it needs the tunnel.
-    func notifySideStore() {
-        CFNotificationCenterPostNotification(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            Self.pairingChangedNotification,
-            nil,
-            nil,
-            true
-        )
-        NotificationCenter.default.post(name: .extraToolsPairingDidChange, object: nil)
+        UserDefaults.standard.set(true, forKey: Self.sideStoreResetKey)
     }
 
     // MARK: - Helpers

@@ -13,6 +13,9 @@ set -euo pipefail
 trap 'echo "::error title=embed-sidestore::command failed at line $LINENO (exit $?)"' ERR
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# DYLIBIFY_REF comes from the pins. build-ipa.sh does not export it to us.
+# shellcheck source=../Configs/pins.env
+. "$ROOT/Configs/pins.env"
 BUILD="$ROOT/build"
 LC="$ROOT/Sources/LiveContainer/Upstream"
 APP="$BUILD/Host.xcarchive/Products/Applications/LiveContainer.app"
@@ -39,7 +42,6 @@ mv "$SSAPP" "$FW"
 # The host loads the store from its own process, so the store's main binary
 # must be a dylib. dylibify is the tool LiveContainer uses for this.
 echo "==> Convert the SideStore binary to a dylib"
-DYLIBIFY_REF="${DYLIBIFY_REF:-1.0}"
 DYLIBIFY_SRC="$BUILD/dylibify-src"
 rm -rf "$DYLIBIFY_SRC"
 mkdir -p "$DYLIBIFY_SRC"
@@ -50,7 +52,6 @@ tar -xzf "$BUILD/dylibify.tar.gz" -C "$DYLIBIFY_SRC" --strip-components=1
 # the host architecture (Intel on macos-15-intel).
 clang "$DYLIBIFY_SRC/main.m" -framework Foundation -fobjc-arc \
   -o "$BUILD/dylibify"
-chmod +x "$BUILD/dylibify"
 
 test -f "$FW/SideStore" || { echo "::error title=embed-sidestore::SideStore binary is missing in the framework"; exit 1; }
 "$BUILD/dylibify" "$FW/SideStore" "$FW/SideStore.dylib"
@@ -71,14 +72,20 @@ if [ -d "$WIDGET_SRC" ]; then
   rm -rf "$WIDGET"
   mkdir -p "$APP/PlugIns"
   mv "$WIDGET_SRC" "$WIDGET"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.extra.LiveWidget" "$WIDGET/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.LiveWidget" "$WIDGET/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable LiveWidgetExtension" "$WIDGET/Info.plist"
   if [ -f "$WIDGET/AltWidgetExtension" ]; then
     mv "$WIDGET/AltWidgetExtension" "$WIDGET/LiveWidgetExtension"
   fi
+  # The widget must carry the same App Group as the host ALTAppGroups value.
+  WIDGET_ENTITLEMENTS="$LC/.github/sidelc/LiveWidgetExtension_adhoc.xml"
+  if ! grep -q '<string>group.com.SideStore.SideStore</string>' "$WIDGET_ENTITLEMENTS"; then
+    echo "::error title=embed-sidestore::$WIDGET_ENTITLEMENTS does not grant group.com.SideStore.SideStore"
+    exit 1
+  fi
   codesign --force --sign - \
-    --entitlements "$LC/.github/sidelc/LiveWidgetExtension_adhoc.xml" \
-    "$WIDGET/LiveWidgetExtension"
+    --entitlements "$WIDGET_ENTITLEMENTS" \
+    "$WIDGET"
 fi
 
 # Intent definitions and metadata travel with the store.
@@ -90,9 +97,9 @@ for item in Intents.intentdefinition ViewApp.intentdefinition Metadata.appintent
 done
 
 if [ -f "$APP/Metadata.appintents/extract.actionsdata" ]; then
-  sed -i '' 's/9SideStore20RefreshAllAppsIntentV/16SideStoreSupport20RefreshAllAppsIntentV/g' \
-    "$APP/Metadata.appintents/extract.actionsdata"
-  sed -i '' 's/9SideStore26RefreshAllAppsWidgetIntentV/16SideStoreSupport26RefreshAllAppsWidgetIntentV/g' \
+  sed -i '' \
+    -e 's/9SideStore20RefreshAllAppsIntentV/16SideStoreSupport20RefreshAllAppsIntentV/g' \
+    -e 's/9SideStore26RefreshAllAppsWidgetIntentV/16SideStoreSupport26RefreshAllAppsWidgetIntentV/g' \
     "$APP/Metadata.appintents/extract.actionsdata"
 fi
 
@@ -114,7 +121,7 @@ plist_add_string :CFBundleURLTypes:1:CFBundleURLName com.kdt.livecontainer.sides
 plist_add_string :CFBundleURLTypes:1:CFBundleURLSchemes:0 sidestore
 plist_add_string :CFBundleURLTypes:2:CFBundleURLName com.kdt.livecontainer.sidestorebackupurlscheme
 /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:2:CFBundleURLSchemes array" "$PLIST" 2>/dev/null || true
-plist_add_string :CFBundleURLTypes:2:CFBundleURLSchemes:0 sidestore-com.kdt.livecontainer.extra
+plist_add_string :CFBundleURLTypes:2:CFBundleURLSchemes:0 sidestore-com.kdt.livecontainer
 
 /usr/libexec/PlistBuddy -c "Add :INIntentsSupported array" "$PLIST" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :NSUserActivityTypes array" "$PLIST" 2>/dev/null || true

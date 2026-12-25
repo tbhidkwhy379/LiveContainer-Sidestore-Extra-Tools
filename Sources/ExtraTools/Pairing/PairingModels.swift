@@ -32,6 +32,17 @@ enum PairingFileKind: String, CaseIterable, Identifiable {
     }
 }
 
+/// One app that can be given the saved pairing file.
+struct PairingAppTarget: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let detail: String
+    /// Target key used by the bridge ("SideStore", "StikDebug", ...).
+    let target: String
+    let bundleID: String?
+    let isLocal: Bool
+}
+
 struct PairingFileInfo: Identifiable, Equatable {
     let kind: PairingFileKind
     let url: URL
@@ -57,6 +68,7 @@ enum PairingFileError: LocalizedError {
     case unreadable
     case notAPairingFile
     case writeFailed(String)
+    case confirmationRequired
 
     var errorDescription: String? {
         switch self {
@@ -66,6 +78,8 @@ enum PairingFileError: LocalizedError {
             return "This file is not a pairing file. Choose a .plist, .mobiledevicepairing or .mobiledevicepair file."
         case .writeFailed(let detail):
             return "The pairing file could not be saved. \(detail)"
+        case .confirmationRequired:
+            return "The saved pairing file is kept. Tap Reset / Unpair and confirm to remove it."
         }
     }
 }
@@ -91,13 +105,19 @@ enum PairingFileParser {
 
         let keys = Set(dictionary.keys)
 
-        guard keys.isSuperset(of: ["DeviceCertificate", "HostCertificate"]) else { return nil }
-
-        // A remote pairing record has a host key but no root key pair; a
-        // lockdown record has the full lockdownd key set.
-        let kind: PairingFileKind = keys.contains("RootPrivateKey") || keys.contains("RootCertificate")
-            ? .lockdown
-            : .remoteRP
+        // Certificate records: with a root key or certificate it is lockdown.
+        // A remote pairing (RPPairing) record has no certificates at all; these
+        // three keys are what SideStore's minimuxer requires for it.
+        let kind: PairingFileKind
+        if keys.isSuperset(of: ["DeviceCertificate", "HostCertificate"]) {
+            kind = keys.contains("RootPrivateKey") || keys.contains("RootCertificate")
+                ? .lockdown
+                : .remoteRP
+        } else if keys.isSuperset(of: ["private_key", "public_key", "identifier"]) {
+            kind = .remoteRP
+        } else {
+            return nil
+        }
 
         let udidKeys = ["DeviceIdentifier", "DeviceUDID", "UDID", "UniqueDeviceID"]
         let udid = udidKeys.compactMap { dictionary[$0] as? String }.first

@@ -10,13 +10,15 @@ import SwiftUI
 
 struct ExtraToolsSettingsView: View {
     @ObservedObject var pairing: PairingController
+    @ObservedObject private var account = AppleSession.mine
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(VPNMode.storageKey) private var vpnMode = VPNMode.wireGuard.rawValue
 
-    @State private var storageStatus = SecureAccountStore.shared.status
+    @AppStorage(AppleSession.anisetteKey) private var anisetteURL = AppleSession.defaultAnisetteURL
     @State private var exported: ExtraToolsExportedProfile?
     @State private var errorMessage: String?
+    @State private var anisetteResetStatus: String?
     @State private var lastExport: String? = WireGuardExport.lastExportText
 
     private let repositoryURL = URL(string: "https://github.com/tbhidkwhy379/LiveContainer-Sidestore-Extra-Tools")!
@@ -27,7 +29,7 @@ struct ExtraToolsSettingsView: View {
         NavigationStack {
             Form {
                 tunnelSection
-                storageSection
+                accountSection
                 pairingSection
                 aboutMeSection
                 aboutSection
@@ -41,7 +43,6 @@ struct ExtraToolsSettingsView: View {
             }
             .onAppear {
                 pairing.refresh()
-                storageStatus = SecureAccountStore.shared.probe()
             }
             .sheet(item: $exported) { item in
                 ExtraToolsShareSheet(items: [item.url])
@@ -104,33 +105,47 @@ struct ExtraToolsSettingsView: View {
         } footer: {
             Text(mode == .wireGuard
                  ? "Turn on EMProxy (WireGuard) Server in SideStore, import the profile in the WireGuard app, and keep the tunnel on."
-                 : "Extra Tools does not bundle LocalDevVPN. Open the app you already installed and keep its tunnel on. Side by Side and Pairing change their steps to match.")
+                 : "Extra Tools does not bundle LocalDevVPN. Open the app you already installed and keep its tunnel on. Pairing changes its steps to match.")
         }
     }
 
-    // MARK: - Storage
+    // MARK: - Apple Account
 
-    private var storageSection: some View {
+    private var accountSection: some View {
         Section {
-            LabeledContent("Keychain mode", value: storageStatus.mode.title)
-
-            if let reason = storageStatus.reason {
-                Text(reason)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Apple Account material is written to iCloud Keychain. It is never stored in a file or in UserDefaults.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            LabeledContent("Saved Apple ID", value: account.email ?? account.savedEmail ?? "Not signed in")
+            if account.email != nil {
+                LabeledContent("Account type", value: account.accountBadge)
+                if let teamName = account.teamName, !teamName.isEmpty {
+                    LabeledContent("Team", value: teamName)
+                }
+                Button("Sign Out") { Task { await account.signOut() } }
+                Button("Switch Account") { Task { await account.switchAccount() } }
+                Button("Forget Account", role: .destructive) { Task { await account.forgetAccount() } }
+            } else if account.savedEmail != nil {
+                Button("Switch Account / Sign In Again") { Task { await account.switchAccount() } }
             }
-
-            Button("Check again") {
-                storageStatus = SecureAccountStore.shared.probe()
+            if let error = account.error {
+                Text(error).font(.caption).foregroundStyle(ExtraToolsTheme.warning)
+            }
+            TextField("Anisette server", text: $anisetteURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            Button("Reset Anisette State") {
+                Task { anisetteResetStatus = await account.resetAnisetteState() }
+            }
+            .disabled(account.isBusy)
+            if let anisetteResetStatus {
+                Text(anisetteResetStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            Text("Sign-in storage")
+            Text("Apple Account")
         } footer: {
-            Text("A free sideloaded Apple Account often loses the iCloud Keychain entitlement. Extra Tools then keeps credentials in the local encrypted keychain instead, and says so here.")
+            Text("Signing happens on this iPhone. Your password is sent only for Apple's sign-in and is never saved. The developer session token is stored encrypted in the iOS Keychain (this device only) and restored at launch, so you do not sign in for every refresh or entitlement change. Sign Out or Forget Account removes the token; Forget Account also deletes the signing key and anisette state. The anisette server receives device identifiers, never your Apple ID or password. For Side by Side, the other person's temporary session is forgotten when you tap Done.")
         }
     }
 
@@ -165,14 +180,14 @@ struct ExtraToolsSettingsView: View {
         } header: {
             Text("About me")
         } footer: {
-            Text("This repository, the host and Extra Tools are licensed AGPL-3.0. The original LiveContainer and SideStore notices are kept unchanged in /Licenses/. SideStore is built from the pinned source (stable releases only) and embedded in this .ipa; Extra Tools is original code in the same repository.")
+            Text("This repository, the host and Extra Tools are licensed AGPL-3.0. The original LiveContainer and SideStore notices are kept unchanged in /Licenses/. SideStore is built from a pinned source commit and embedded in this .ipa; Extra Tools is original code in the same repository.")
         }
     }
 
     private var aboutSection: some View {
         Section {
             LabeledContent("Module", value: "Extra Tools")
-            LabeledContent("Host", value: "LiveContainer + SideStore")
+            LabeledContent("Host", value: "LiveContainer + Extra Tools")
             LabeledContent("License", value: "AGPL-3.0")
             if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
                 LabeledContent("Version", value: version)

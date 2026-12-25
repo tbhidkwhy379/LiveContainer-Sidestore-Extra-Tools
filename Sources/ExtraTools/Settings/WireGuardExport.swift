@@ -33,6 +33,9 @@ enum WireGuardExport {
             try FileManager.default.removeItem(at: destination)
         }
         try FileManager.default.copyItem(at: source, to: destination)
+        // copyItem keeps the bundle file's date; stamp it so "Last export" is
+        // the time of this export.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
         return destination
     }
 

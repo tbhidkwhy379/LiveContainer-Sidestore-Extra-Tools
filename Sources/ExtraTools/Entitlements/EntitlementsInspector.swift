@@ -13,7 +13,8 @@ import Foundation
 
 struct EntitlementRow: Identifiable, Hashable {
     let key: String
-    let value: String
+    /// False only when the file sets the key to boolean `false`.
+    let isEnabled: Bool
     var id: String { key }
 }
 
@@ -22,9 +23,6 @@ struct EntitlementReport {
     let teamIdentifier: String?
     let expiry: String?
     let sourceName: String
-    let rawText: String
-
-    var hasRows: Bool { !rows.isEmpty }
 }
 
 enum EntitlementsInspectorError: LocalizedError {
@@ -69,7 +67,7 @@ enum EntitlementsInspector {
 
         let entitlements = (dictionary["Entitlements"] as? [String: Any]) ?? dictionary
         let rows = entitlements.keys.sorted().map { key in
-            EntitlementRow(key: key, value: describe(entitlements[key]))
+            EntitlementRow(key: key, isEnabled: (entitlements[key] as? Bool) != false)
         }
 
         let team = (dictionary["TeamIdentifier"] as? [String])?.first
@@ -87,15 +85,11 @@ enum EntitlementsInspector {
             throw EntitlementsInspectorError.noEntitlements
         }
 
-        let raw = (try? PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0))
-            .flatMap { String(data: $0, encoding: .utf8) } ?? ""
-
         return EntitlementReport(
             rows: rows,
             teamIdentifier: team,
             expiry: expiry,
-            sourceName: name,
-            rawText: raw
+            sourceName: name
         )
     }
 
@@ -118,24 +112,5 @@ enum EntitlementsInspector {
             return nil
         }
         return data.subdata(in: start..<endRange.upperBound)
-    }
-
-    private static func describe(_ value: Any?) -> String {
-        switch value {
-        case let bool as Bool:
-            return bool ? "true" : "false"
-        case let string as String:
-            return string
-        case let number as NSNumber:
-            return number.stringValue
-        case let array as [Any]:
-            return array.map { describe($0) }.joined(separator: ", ")
-        case let dictionary as [String: Any]:
-            return dictionary.keys.sorted().map { "\($0)=\(describe(dictionary[$0]))" }.joined(separator: ", ")
-        case .none:
-            return "—"
-        default:
-            return String(describing: value ?? "")
-        }
     }
 }

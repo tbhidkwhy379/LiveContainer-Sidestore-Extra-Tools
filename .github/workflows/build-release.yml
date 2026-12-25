@@ -21,11 +21,8 @@ env:
 jobs:
   build:
     name: Build unsigned .ipa
-    # Pin the Intel image: the arm64 hosted runners have long queues and the
-    # job is cancelled when no arm64 runner is free. xcodebuild still makes an
-    # arm64 archive on an Intel host.
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -44,8 +41,6 @@ jobs:
           ruby --version
 
       - name: Fetch pinned sources
-        env:
-          GH_TOKEN: ${{ secrets.github_token }}
         run: |
           set +e
           bash scripts/fetch-sources.sh 2>&1 | tee fetch.log
@@ -59,6 +54,11 @@ jobs:
             done
             exit "$status"
           fi
+
+      - name: Add the Rust iOS target
+        run: |
+          rustup target add aarch64-apple-ios
+          rustc --version
 
       - name: Build and package
         run: bash scripts/build-ipa.sh
@@ -82,11 +82,9 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/Loopback.conf"
           check_entry "Payload/$HOST_NAME.app/SideStore.conf"
           check_entry "Payload/$HOST_NAME.app/Frameworks/"
+          check_entry "Payload/$HOST_NAME.app/Frameworks/ExtraToolsBridge.dylib"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerShared.framework/LiveContainerShared"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
-          check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/SideStore"
-          check_entry "Payload/$HOST_NAME.app/Frameworks/SideStoreApp.framework/LCAppInfo.plist"
-          check_entry "Payload/$HOST_NAME.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/LaunchAppExtension.appex/LaunchAppExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/ShareExtension.appex/ShareExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/LiveProcess.appex/LiveProcess"
@@ -105,21 +103,9 @@ jobs:
             missing=1
           fi
 
-          if ! printf '%s\n' "$listing" | grep -q "Frameworks/SideStore"; then
-            echo "::error title=ipa-check::no SideStore framework; here is what Frameworks holds: $(printf '%s\n' "$listing" | grep 'Frameworks/' | head -n 8 | tr '\n' ' ')"
-            missing=1
-          fi
-
-          # The host must answer the SideStore URL scheme and name the app
-          # group, or the embedded store cannot start.
+          # The host must name the app group.
           plist="$(unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Info.plist" | strings)"
-          if printf '%s' "$plist" | grep -q "sidestore-com.kdt.livecontainer.extra"; then
-            echo "ok: SideStore URL scheme in Info.plist"
-          else
-            echo "::error title=ipa-check::no SideStore URL scheme in Info.plist"
-            missing=1
-          fi
-          if printf '%s' "$plist" | grep -q "group.com.unifiedsideload.host"; then
+          if printf '%s' "$plist" | grep -q "group.com.SideStore.SideStore"; then
             echo "ok: app group in Info.plist"
           else
             echo "::error title=ipa-check::no app group in Info.plist"
@@ -128,12 +114,64 @@ jobs:
 
           exit "$missing"
 
+      - name: Check the App Group entitlement in the .ipa
+        run: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          unzip -q "$IPA_NAME" -d "$WORK"
+          APP="$WORK/Payload/$HOST_NAME.app"
+          EXPECTED_GROUP="group.com.SideStore.SideStore"
+
+          dump_entitlements() {
+            local target="$1" out="$2"
+            local display="$target"
+            case "$target" in
+              */"$HOST_NAME.app") display="host app" ;;
+            esac
+            if ! codesign -d --entitlements :- "$target" >"$out" 2>/dev/null; then
+              echo "::error title=entitlements::codesign could not read $display entitlements"
+              return 1
+            fi
+            if [ ! -s "$out" ]; then
+              echo "::error title=entitlements::$display has no entitlements"
+              return 1
+            fi
+          }
+
+          groups_json() {
+            python3 - "$1" <<'PY'
+          import json, plistlib, sys
+          with open(sys.argv[1], "rb") as handle:
+              entitlements = plistlib.load(handle)
+          groups = entitlements.get("com.apple.security.application-groups")
+          if not isinstance(groups, list):
+              sys.exit(1)
+          print(json.dumps(groups))
+          PY
+          }
+
+          dump_entitlements "$APP" "$WORK/host-entitlements.plist"
+
+          HOST_GROUPS="$(groups_json "$WORK/host-entitlements.plist" || true)"
+          echo "host com.apple.security.application-groups: ${HOST_GROUPS:-<missing>}"
+
+          status=0
+          if [ -z "$HOST_GROUPS" ]; then
+            echo "::error title=entitlements::host app has no com.apple.security.application-groups"
+            status=1
+          fi
+          if ! printf '%s' "$HOST_GROUPS" | grep -qF "\"$EXPECTED_GROUP\""; then
+            echo "::error title=entitlements::expected $EXPECTED_GROUP in host App Groups, got $HOST_GROUPS"
+            status=1
+          fi
+          exit "$status"
+
       - name: Report the failure
         if: failure()
         run: |
           # One annotation tells which step stopped the build, because the log
           # itself needs a GitHub sign-in to read.
-          for f in fetch.log build/integrate.log build/xcodebuild.log; do
+          for f in fetch.log build/integrate.log build/xcodebuild.log build/bridge.log; do
             if [ -f "$f" ]; then
               echo "::error title=diagnostics::$f has $(wc -l < "$f") lines; last: $(tail -n 1 "$f")"
             else
@@ -174,29 +212,26 @@ jobs:
           files: UnifiedSideloadHost.ipa
           fail_on_unmatched_files: true
           body: |
-            One unsigned `.ipa`: **LiveContainer + SideStore** with the built-in
-            **Extra Tools** module. No second `.ipa`.
+            One unsigned `.ipa`: **LiveContainer** with the built-in
+            **Extra Tools** module. SideStore is not embedded.
 
-            Built from the pins in `Configs/pins.env` (LiveContainer host and
-            SideStore `LiveContainerSupport`). Extra Tools is original code in
-            this repository, licensed AGPL-3.0.
+            Built from the LiveContainer pin in `Configs/pins.env`. Extra Tools
+            is original code in this repository, licensed AGPL-3.0.
 
-            **Functions:** Side by Side (send an `.ipa` to a nearby iPhone),
-            Pairing (one pairing file for the host and SideStore), Entitlements
-            (extra memory, Game Center and more), Location (map pin, coordinates
-            and GPX export). Plus WireGuard `Loopback.conf` export in Extra
-            Tools settings.
+            **Functions:** Signing (Apple ID or your own certificate), Side by
+            Side (sign and install on a nearby iPhone), Pairing, Entitlements
+            (including Increased Memory Limit), Location (simulate, coordinates
+            and GPX export). Plus WireGuard `.conf` management and
+            `Loopback.conf` export.
 
             **Install:** use Impactor or iloader, then import `Loopback.conf` in
-            WireGuard (App Store) and turn on SideStore's EMProxy (WireGuard)
-            Server.
+            WireGuard (App Store) and turn the tunnel on.
 
-            Licenses: AGPL-3.0 for this project, LiveContainer, SideStore and
-            Extra Tools. See `Licenses/THIRD_PARTY_NOTICES.md`.
-        env:
-          GITHUB_TOKEN: ${{ secrets.github_token }}
+            Licenses: see `Licenses/THIRD_PARTY_NOTICES.md`.
 
       - name: Check the release asset
         run: gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'
         env:
           GH_TOKEN: ${{ secrets.github_token }}
+          # This job has no checkout, so gh cannot infer the repository.
+          GH_REPO: ${{ github.repository }}
