@@ -6,28 +6,96 @@
 //! Apple's SRP sign-in and is never stored anywhere.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use idevice::RsdService;
+use apple_codesign_quick::ProvisioningProfile;
 use idevice::misagent::MisagentClient;
 use isideload::anisette::{AnisetteClientInfo, AnisetteProvider, remote_v3::RemoteV3AnisetteProvider};
 use isideload::auth::apple_account::{AppToken, AppleAccount, TwoFactorCallbackParams, TwoFactorCallbackResponse};
 use isideload::dev::app_groups::AppGroupsApi;
 use isideload::dev::app_ids::{AppId, AppIdsApi};
-use isideload::dev::certificates::DevelopmentCertificate;
+use isideload::dev::certificates::{CertificatesApi, DevelopmentCertificate};
 use isideload::dev::developer_session::DeveloperSession;
 use isideload::dev::device_type::{DeveloperDeviceType, dev_url};
 use isideload::dev::devices::DevicesApi;
 use isideload::dev::teams::{DeveloperTeam, TeamsApi};
+use isideload::sideload::application::Application;
 use isideload::sideload::builder::{ExtensionsBehavior, ExtensionsBehaviorSelection, MaxCertsBehavior};
+use isideload::sideload::cert_identity::CertificateIdentity;
 use isideload::sideload::install::install_app_rsd;
 use isideload::sideload::{SideloaderBuilder, TeamSelection};
 use isideload::util::fs_storage::FsStorage;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::{Events, Result, device, fail, text};
+use crate::{Events, Result, custom, device, fail, text};
+
+/// The name this app's development certificate is requested under.
+const MACHINE_NAME: &str = "UnifiedSideload";
+/// The provisioning profile of the last app signed, kept for export.
+const LAST_PROFILE: &str = "last.mobileprovision";
+const VPN_KEY: &str = "com.apple.developer.networking.vpn.api";
+/// Apple's App ID feature key for Personal VPN.
+const VPN_FEATURE: &str = "V66P55NK2I";
+
+/// Asks which certificate to revoke. Never revokes without an answer.
+fn certificate_prompt(
+    events: Events,
+) -> impl Fn(
+    Vec<DevelopmentCertificate>,
+) -> std::future::Ready<std::result::Result<Option<Vec<String>>, rootcause::Report>>
++ Send
++ Sync {
+    move |certificates: Vec<DevelopmentCertificate>| {
+        let list: Vec<Value> = certificates
+            .iter()
+            .filter_map(|c| {
+                c.serial_number.as_ref().map(|serial| {
+                    json!({ "serial": serial, "name": c.machine_name.clone().or(c.name.clone()) })
+                })
+            })
+            .collect();
+        let answer = tokio::task::block_in_place(|| {
+            events.ask(json!({ "event": "certificates", "certificates": list }))
+        });
+        let serials: Vec<String> = answer
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        std::future::ready(Ok((!serials.is_empty()).then_some(serials)))
+    }
+}
+
+/// Turns on Personal VPN for the App ID signing is about to use, so the
+/// provisioning profile it downloads carries the entitlement.
+async fn enable_vpn_before_signing(
+    session: &mut DeveloperSession,
+    team: &DeveloperTeam,
+    ipa: &Path,
+) -> Result<()> {
+    let app = Application::new(ipa.to_path_buf()).map_err(fail("read the app"))?;
+    let original = app.main_bundle_id().map_err(fail("read the app"))?;
+    let name = app.main_app_name().map_err(fail("read the app"))?;
+    let identifier = format!("{original}.{}", team.team_id);
+    let existing = session
+        .list_app_ids(team, None)
+        .await
+        .map_err(fail("list App IDs"))?
+        .app_ids
+        .into_iter()
+        .find(|id| id.identifier == identifier);
+    let mut app_id = match existing {
+        Some(app_id) => app_id,
+        None => session
+            .add_app_id(team, &name, &identifier, None)
+            .await
+            .map_err(fail("register the App ID"))?,
+    };
+    enable_feature(session, team, &mut app_id, VPN_FEATURE).await
+}
 
 #[derive(Clone)]
 struct Account {
@@ -523,7 +591,7 @@ pub async fn restore_session(request: &Value) -> Result<Value> {
 
     let team = first_team(&mut session)
         .await
-        .map_err(|error| format!("{error}. The saved session may have expired; sign in again."))?;
+        .map_err(|error| format!("{error}. The saved session could not be checked."))?;
     let info = team_info(&mut session, &team).await;
     save_route(&storage_dir, &server, use_current_mac);
     accounts().lock().await.insert(
@@ -606,9 +674,110 @@ pub async fn refresh_profile(request: &Value) -> Result<Value> {
     }))
 }
 
+/// Writes this Apple ID's development certificate as a `.p12`. It reuses the
+/// matching certificate Apple already lists and only requests one when there
+/// is none, which avoids error 7460 on free accounts.
+pub async fn export_certificate(request: &Value, events: Events) -> Result<Value> {
+    let account = account(request).await?;
+    let out = text(request, "out_path")?;
+    let password = request["password"].as_str().unwrap_or("");
+    let mut session = account.session.clone();
+    let team = account.team.clone();
+    // If Apple's list cannot be read, stop here: the library would otherwise
+    // go on to request a new certificate.
+    session
+        .list_ios_certs(&team)
+        .await
+        .map_err(fail("list certificates"))?;
+    let storage = FsStorage::new(account.storage_dir.clone());
+    let identity = CertificateIdentity::retrieve(
+        MACHINE_NAME,
+        &account.email,
+        &mut session,
+        &team,
+        &storage,
+        &MaxCertsBehavior::Prompt(certificate_prompt(events)),
+    )
+    .await
+    .map_err(fail("certificate"))?;
+    let p12 = custom::compatible_p12(&identity, password)?;
+    std::fs::write(out, p12).map_err(fail("write the .p12"))?;
+
+    // The last profile is only "matching" if it names this certificate.
+    let mut profile_written = false;
+    if let Some(profile_out) = request["profile_out_path"].as_str()
+        && let Ok(bytes) = std::fs::read(account.storage_dir.join(LAST_PROFILE))
+        && let Ok(profile) = ProvisioningProfile::parse(&bytes)
+        && !custom::profile_expired(&profile)
+        && let Ok(der) = x509_cert::der::Encode::to_der(&identity.certificate)
+        && custom::profile_has_certificate(&profile, &der)
+    {
+        std::fs::write(profile_out, bytes).map_err(fail("write the .mobileprovision"))?;
+        profile_written = true;
+    }
+    Ok(json!({ "serial": identity.get_serial_number(), "profile": profile_written }))
+}
+
+/// Refreshes the provisioning profile of every installed app, and of its
+/// extensions, that has an App ID under this Apple ID.
+pub async fn refresh_all(request: &Value) -> Result<Value> {
+    let account = account(request).await?;
+    let installed: Vec<String> = device::apps(request)
+        .await?
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|app| app["bundle_id"].as_str().map(str::to_string))
+        .collect();
+    let mut session = account.session.clone();
+    let team = account.team.clone();
+    let targets: Vec<AppId> = session
+        .list_app_ids(&team, None)
+        .await
+        .map_err(fail("list App IDs"))?
+        .app_ids
+        .into_iter()
+        .filter(|id| {
+            installed.iter().any(|bundle| {
+                id.identifier == *bundle || id.identifier.starts_with(&format!("{bundle}."))
+            })
+        })
+        .collect();
+    if targets.is_empty() {
+        return Err("no installed app belongs to this Apple ID, so there is nothing to refresh".to_string());
+    }
+
+    let mut tunnel = device::tunnel(text(request, "host")?, text(request, "pairing_path")?).await?;
+    let mut misagent = MisagentClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.rsd)
+        .await
+        .map_err(fail("profile service"))?;
+    let mut refreshed = Vec::new();
+    let mut failed = Vec::new();
+    for app_id in &targets {
+        let outcome: Result<()> = async {
+            let profile = session
+                .download_team_provisioning_profile(&team, app_id, None)
+                .await
+                .map_err(fail("download provisioning profile"))?;
+            let slice: &[u8] = profile.encoded_profile.as_ref();
+            misagent
+                .install(slice.to_vec())
+                .await
+                .map_err(fail("install provisioning profile"))?;
+            Ok(())
+        }
+        .await;
+        match outcome {
+            Ok(()) => refreshed.push(app_id.identifier.clone()),
+            Err(error) => failed.push(json!({ "bundle_id": app_id.identifier, "error": error })),
+        }
+    }
+    Ok(json!({ "refreshed": refreshed, "failed": failed }))
+}
+
 /// Signs `ipa_path` for the paired iPhone, installs it over the tunnel and
-/// hands it the pairing file. Unsupported free-account entitlements are
-/// attempted and reported in `entitlement_report`.
+/// hands it the pairing file. `entitlement_report` lists which requested
+/// entitlements ended up in the signature.
 pub async fn install(request: &Value, events: Events) -> Result<Value> {
     let account = account(request).await?;
     let ipa = PathBuf::from(text(request, "ipa_path")?);
@@ -625,11 +794,6 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
             .iter()
             .any(|key| key == "com.apple.developer.kernel.increased-memory-limit");
 
-    // Attempt every requested entitlement. Apple's provisioning server decides
-    // what the account supports; nothing is stripped before the attempt.
-    let accepted: Vec<String> = requested.clone();
-    let unsupported: Vec<Value> = Vec::new();
-
     events.progress("Connecting to the iPhone", 0.02);
     let mut tunnel = device::tunnel(text(request, "host")?, pairing_path).await?;
     let udid = tunnel.property("UniqueDeviceID")?;
@@ -641,30 +805,16 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
         .await
         .map_err(fail("register the iPhone"))?;
 
-    let certificate_events = events.clone();
-    // Never revoke without asking: it breaks apps signed with that certificate.
-    let choose_certificates = move |certificates: Vec<DevelopmentCertificate>| {
-        let events = certificate_events.clone();
-        async move {
-            let list: Vec<Value> = certificates
-                .iter()
-                .filter_map(|c| {
-                    c.serial_number.as_ref().map(|serial| {
-                        json!({ "serial": serial, "name": c.machine_name.clone().or(c.name.clone()) })
-                    })
-                })
-                .collect();
-            let answer = tokio::task::block_in_place(|| {
-                events.ask(json!({ "event": "certificates", "certificates": list }))
-            });
-            let serials: Vec<String> = answer
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            Ok((!serials.is_empty()).then_some(serials))
+    let mut vpn_refusal = None;
+    if requested.iter().any(|key| key == VPN_KEY) {
+        events.progress("Requesting Personal VPN", 0.05);
+        if let Err(error) = enable_vpn_before_signing(&mut session, &team, &ipa).await {
+            vpn_refusal = Some(error);
         }
-    };
+    }
+
+    // Never revoke without asking: it breaks apps signed with that certificate.
+    let choose_certificates = certificate_prompt(events.clone());
 
     type NoExtensionPrompt = fn(
         &[isideload::sideload::bundle::Bundle],
@@ -675,7 +825,7 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
         .storage(Box::new(FsStorage::new(account.storage_dir.clone())))
         .max_certs_behavior(MaxCertsBehavior::Prompt(choose_certificates))
         .extensions_behavior(ExtensionsBehaviorSelection::Fixed(ExtensionsBehavior::RegisterAll))
-        .machine_name("UnifiedSideload".to_string())
+        .machine_name(MACHINE_NAME.to_string())
         .delete_app_after_install(false)
         .build();
 
@@ -711,6 +861,17 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
         .and_then(|info| info.get("CFBundleIdentifier")?.as_string().map(str::to_string))
         .ok_or("the signed app has no bundle identifier")?;
     let embeds_sidestore = signed.join("Frameworks/SideStoreApp.framework").is_dir();
+    let entitlements = custom::signed_entitlements(&signed)?;
+    let (accepted, unsupported) = custom::entitlement_report(&requested, &entitlements, |key| {
+        match (&vpn_refusal, key) {
+            (Some(error), VPN_KEY) => format!("Apple refused Personal VPN: {error}"),
+            _ => "Apple did not include it in the provisioning profile".to_string(),
+        }
+    });
+    let _ = std::fs::copy(
+        signed.join("embedded.mobileprovision"),
+        account.storage_dir.join(LAST_PROFILE),
+    );
 
     let install_events = events.clone();
     install_app_rsd(&mut tunnel.adapter, &mut tunnel.rsd, &signed, move |percent| {
@@ -755,8 +916,7 @@ pub async fn install(request: &Value, events: Events) -> Result<Value> {
         "entitlement_report": {
             "accepted": accepted,
             "unsupported": unsupported,
-            "note": "App Groups and Increased Memory Limit are registered on the App ID during signing. \
-                     Every requested entitlement is attempted; Apple's rejection is reported when signing fails."
+            "note": "Accepted keys were read back from the signed app."
         }
     }))
 }
@@ -860,9 +1020,10 @@ async fn apply_key(
         "get-task-allow" => Ok(
             "included by the development provisioning profile when the app is signed".to_string(),
         ),
-        "com.apple.developer.networking.vpn.api" => Ok(
-            "Personal VPN is recorded in the saved .entitlements file; Apple may refuse it on a free account, in which case signing continues without it".to_string(),
-        ),
+        VPN_KEY => {
+            enable_feature(session, team, app_id, VPN_FEATURE).await?;
+            Ok("enabled Personal VPN on the App ID. It is not in the app until you sign and install it again".to_string())
+        }
         "com.apple.developer.game-center" | "game-center" => {
             enable_feature(session, team, app_id, "gameCenter").await?;
             Ok("enabled Game Center on the App ID".to_string())
@@ -938,7 +1099,8 @@ pub async fn apply_entitlements(request: &Value) -> Result<Value> {
                 Ok(detail) => outcomes.push(json!({
                     "bundle_id": bundle_id,
                     "key": key,
-                    "status": "applied",
+                    // Turning on a capability does not change a signed app.
+                    "status": if key == VPN_KEY { "enabled, not yet signed" } else { "applied" },
                     "detail": detail
                 })),
                 Err(error) => outcomes.push(json!({

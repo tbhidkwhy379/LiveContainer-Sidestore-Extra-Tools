@@ -5,78 +5,52 @@
 //  Copyright (C) 2026 the Unified Sideload Host contributors.
 //  Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 //
+//  The framework side of the Shortcuts actions. The intents themselves live in
+//  the host app target (Sources/ExtraToolsHost), because iOS only reads an
+//  AppShortcutsProvider from the app. The host must not link this framework
+//  (guest apps run in the same process), so it finds this class by name.
+//
 
-import AppIntents
 import Foundation
 
-struct SignIPAIntent: AppIntent {
-    static var title: LocalizedStringResource = "Sign IPA"
-    static var description = IntentDescription("Sign an IPA with the saved Apple ID or certificate.")
-
-    @Parameter(title: "IPA path")
-    var ipaPath: String
-
-    func perform() async throws -> some IntentResult {
-        let pairingPath = UserDefaults.standard.string(forKey: "ExtraToolsPairingPath") ?? ""
-        _ = try? await Bridge.run([
-            "op": "install",
-            "slot": "mine",
-            "ipa_path": ipaPath,
-            "pairing_path": pairingPath,
-            "host": "10.7.0.1",
-            "entitlements": [],
-            "increased_memory": false,
-            "anisette_url": AppleSession.anisetteURL,
-        ])
-        return .result()
-    }
+/// Keep the names and the signature identical to the copy in ExtraToolsHost.
+@objc(ExtraToolsIntentRunning)
+protocol ExtraToolsIntentRunning {
+    @objc(runAction:argument:completion:)
+    static func run(action: String, argument: String, completion: @escaping (String?, String?) -> Void)
 }
 
-struct RefreshAppIntent: AppIntent {
-    static var title: LocalizedStringResource = "Refresh App"
-    static var description = IntentDescription("Refresh a signed app's provisioning profile.")
-
-    @Parameter(title: "Bundle ID")
-    var bundleID: String
-
-    func perform() async throws -> some IntentResult {
-        let pairingPath = UserDefaults.standard.string(forKey: "ExtraToolsPairingPath") ?? ""
-        _ = try? await Bridge.run([
-            "op": "refresh_profile",
-            "slot": "mine",
-            "bundle_id": bundleID,
-            "host": "10.7.0.1",
-            "pairing_path": pairingPath,
-        ])
-        return .result()
+@objc(ExtraToolsIntentRunner)
+final class ExtraToolsIntentRunner: NSObject, ExtraToolsIntentRunning {
+    @objc(runAction:argument:completion:)
+    static func run(action: String, argument: String, completion: @escaping (String?, String?) -> Void) {
+        Task { @MainActor in
+            do {
+                completion(try await execute(action, argument: argument), nil)
+            } catch {
+                completion(nil, error.localizedDescription)
+            }
+        }
     }
-}
 
-struct RefreshAllAppsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Refresh All Apps"
-    static var description = IntentDescription("Refresh all sideloaded apps.")
-
-    func perform() async throws -> some IntentResult {
-        return .result()
-    }
-}
-
-struct SignWithSavedCertificateIntent: AppIntent {
-    static var title: LocalizedStringResource = "Sign with Saved Certificate / Apple ID"
-    static var description = IntentDescription("Sign using the saved certificate or Apple ID session.")
-
-    func perform() async throws -> some IntentResult {
-        return .result()
-    }
-}
-
-struct ExtraToolsShortcuts: AppShortcutsProvider {
-    static var appShortcuts: [AppShortcut] {
-        [
-            AppShortcut(intent: SignIPAIntent(), phrases: ["Sign IPA with \(.applicationName)"]),
-            AppShortcut(intent: RefreshAppIntent(), phrases: ["Refresh app with \(.applicationName)"]),
-            AppShortcut(intent: RefreshAllAppsIntent(), phrases: ["Refresh all apps with \(.applicationName)"]),
-            AppShortcut(intent: SignWithSavedCertificateIntent(), phrases: ["Sign with saved certificate with \(.applicationName)"]),
-        ]
+    @MainActor
+    private static func execute(_ action: String, argument: String) async throws -> String {
+        switch action {
+        case "signIPA":
+            let url = URL(fileURLWithPath: argument)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw BridgeError(message: "Extra Tools cannot read an .ipa at \(url.path).")
+            }
+            try SigningService.importIPA(url)
+            return try await SigningService.signAndInstall(interactive: false)
+        case "refreshApp":
+            return try await SigningService.refresh(bundleID: argument)
+        case "refreshAll":
+            return try await SigningService.refreshAll()
+        case "signWithSaved":
+            return try await SigningService.signAndInstall(interactive: false)
+        default:
+            throw BridgeError(message: "Unknown Extra Tools action: \(action).")
+        }
     }
 }

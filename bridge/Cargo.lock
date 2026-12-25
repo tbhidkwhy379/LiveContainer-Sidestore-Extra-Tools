@@ -841,13 +841,17 @@ dependencies = [
 name = "extratools_bridge"
 version = "0.1.0"
 dependencies = [
+ "apple-codesign-quick",
  "idevice",
  "isideload",
+ "isideload-p12-keystore",
  "plist",
  "rootcause",
+ "rsa",
  "rustls",
  "serde_json",
  "tokio",
+ "x509-cert 0.2.5",
 ]
 
 [[package]]

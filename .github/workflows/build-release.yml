@@ -85,7 +85,6 @@ jobs:
           check_entry "Payload/$HOST_NAME.app/Frameworks/ExtraToolsBridge.dylib"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerShared.framework/LiveContainerShared"
           check_entry "Payload/$HOST_NAME.app/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI"
-          check_entry "Payload/$HOST_NAME.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/LaunchAppExtension.appex/LaunchAppExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/ShareExtension.appex/ShareExtension"
           check_entry "Payload/$HOST_NAME.app/PlugIns/LiveProcess.appex/LiveProcess"
@@ -104,15 +103,8 @@ jobs:
             missing=1
           fi
 
-          # The host must answer the SideStore URL scheme and name the app
-          # group, or the embedded store cannot start.
+          # The host must name the app group.
           plist="$(unzip -p "$IPA_NAME" "Payload/$HOST_NAME.app/Info.plist" | strings)"
-          if printf '%s' "$plist" | grep -q "sidestore-com.kdt.livecontainer"; then
-            echo "ok: SideStore URL scheme in Info.plist"
-          else
-            echo "::error title=ipa-check::no SideStore URL scheme in Info.plist"
-            missing=1
-          fi
           if printf '%s' "$plist" | grep -q "group.com.SideStore.SideStore"; then
             echo "ok: app group in Info.plist"
           else
@@ -122,13 +114,12 @@ jobs:
 
           exit "$missing"
 
-      - name: Check the App Group entitlements in the .ipa
+      - name: Check the App Group entitlement in the .ipa
         run: |
           set -euo pipefail
           WORK="$(mktemp -d)"
           unzip -q "$IPA_NAME" -d "$WORK"
           APP="$WORK/Payload/$HOST_NAME.app"
-          WIDGET="$APP/PlugIns/LiveWidgetExtension.appex"
           EXPECTED_GROUP="group.com.SideStore.SideStore"
 
           dump_entitlements() {
@@ -136,7 +127,6 @@ jobs:
             local display="$target"
             case "$target" in
               */"$HOST_NAME.app") display="host app" ;;
-              */LiveWidgetExtension.appex) display="widget" ;;
             esac
             if ! codesign -d --entitlements :- "$target" >"$out" 2>/dev/null; then
               echo "::error title=entitlements::codesign could not read $display entitlements"
@@ -161,24 +151,13 @@ jobs:
           }
 
           dump_entitlements "$APP" "$WORK/host-entitlements.plist"
-          dump_entitlements "$WIDGET" "$WORK/widget-entitlements.plist"
 
           HOST_GROUPS="$(groups_json "$WORK/host-entitlements.plist" || true)"
-          WIDGET_GROUPS="$(groups_json "$WORK/widget-entitlements.plist" || true)"
           echo "host com.apple.security.application-groups: ${HOST_GROUPS:-<missing>}"
-          echo "widget com.apple.security.application-groups: ${WIDGET_GROUPS:-<missing>}"
 
           status=0
           if [ -z "$HOST_GROUPS" ]; then
             echo "::error title=entitlements::host app has no com.apple.security.application-groups"
-            status=1
-          fi
-          if [ -z "$WIDGET_GROUPS" ]; then
-            echo "::error title=entitlements::widget has no com.apple.security.application-groups"
-            status=1
-          fi
-          if [ "$HOST_GROUPS" != "$WIDGET_GROUPS" ]; then
-            echo "::error title=entitlements::App Group values differ: host=$HOST_GROUPS widget=$WIDGET_GROUPS"
             status=1
           fi
           if ! printf '%s' "$HOST_GROUPS" | grep -qF "\"$EXPECTED_GROUP\""; then
@@ -233,25 +212,22 @@ jobs:
           files: UnifiedSideloadHost.ipa
           fail_on_unmatched_files: true
           body: |
-            One unsigned `.ipa`: **LiveContainer + SideStore** with the built-in
-            **Extra Tools** module. No second `.ipa`.
+            One unsigned `.ipa`: **LiveContainer** with the built-in
+            **Extra Tools** module. SideStore is not embedded.
 
-            Built from the pins in `Configs/pins.env` (LiveContainer host and
-            SideStore `LiveContainerSupport`). Extra Tools is original code in
-            this repository, licensed AGPL-3.0.
+            Built from the LiveContainer pin in `Configs/pins.env`. Extra Tools
+            is original code in this repository, licensed AGPL-3.0.
 
-            **Functions:** Side by Side (sign and install on a nearby iPhone),
-            Pairing (one pairing file for the host and SideStore), Entitlements
+            **Functions:** Signing (Apple ID or your own certificate), Side by
+            Side (sign and install on a nearby iPhone), Pairing, Entitlements
             (including Increased Memory Limit), Location (simulate, coordinates
-            and GPX export). Plus WireGuard `Loopback.conf` export in Extra
-            Tools settings.
+            and GPX export). Plus WireGuard `.conf` management and
+            `Loopback.conf` export.
 
             **Install:** use Impactor or iloader, then import `Loopback.conf` in
-            WireGuard (App Store) and turn on SideStore's EMProxy (WireGuard)
-            Server.
+            WireGuard (App Store) and turn the tunnel on.
 
-            Licenses: AGPL-3.0 for this project, LiveContainer, SideStore and
-            Extra Tools. See `Licenses/THIRD_PARTY_NOTICES.md`.
+            Licenses: see `Licenses/THIRD_PARTY_NOTICES.md`.
 
       - name: Check the release asset
         run: gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'

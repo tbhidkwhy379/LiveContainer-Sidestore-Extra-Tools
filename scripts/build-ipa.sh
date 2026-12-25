@@ -98,7 +98,7 @@ done
 # All upstream extensions must stay in the host. If one is missing, the
 # Shortcut action or share flow breaks at runtime.
 PLUGINS="$APP/PlugIns"
-for appex in LiveProcess.appex LaunchAppExtension.appex ShareExtension.appex LiveWidgetExtension.appex; do
+for appex in LiveProcess.appex LaunchAppExtension.appex ShareExtension.appex; do
   if [ ! -d "$PLUGINS/$appex" ]; then
     echo "::error title=package::$appex is missing from PlugIns/"
     ls "$PLUGINS" 2>/dev/null || true
@@ -176,17 +176,13 @@ sed -e 's|\$(DEVELOPMENT_TEAM)|AAAAA11111|g' \
   "$LC/entitlements.xml" > "$HOST_ENTITLEMENTS"
 plutil -lint "$HOST_ENTITLEMENTS" >/dev/null
 
-# Sign nested code first, then the host. Keep the existing widget signature:
-# embed-sidestore.sh signed it with the matching App Group entitlement.
+# Sign nested code first, then the host.
 for item in \
   "$APP"/Frameworks/*.dylib \
   "$APP"/Frameworks/*.framework \
   "$APP"/PlugIns/*.appex
 do
   [ -e "$item" ] || continue
-  case "$item" in
-    */LiveWidgetExtension.appex) continue ;;
-  esac
   codesign --force --sign - "$item" >/dev/null
 done
 codesign --force --sign - --entitlements "$HOST_ENTITLEMENTS" "$APP"

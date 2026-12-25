@@ -115,7 +115,7 @@ struct SideBySideView: View {
                 Text("3. Choose the app").font(ExtraToolsTheme.titleFont())
                 ExtraToolsValueRow(title: "Selected", value: model.ipa == nil ? "None" : "Ready")
 
-                ExtraToolsPrimaryButton(title: "Download LiveContainer + SideStore", systemImage: "arrow.down.circle", tint: .blue, isEnabled: !model.isWorking) {
+                ExtraToolsPrimaryButton(title: "Download LiveContainer + Extra Tools", systemImage: "arrow.down.circle", tint: .blue, isEnabled: !model.isWorking) {
                     Task { await model.downloadLatest() }
                 }
                 ExtraToolsPrimaryButton(title: "Pick an .ipa from Files", systemImage: "folder", tint: .indigo, isEnabled: !model.isWorking) {

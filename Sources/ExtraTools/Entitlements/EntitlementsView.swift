@@ -20,7 +20,10 @@ import UniformTypeIdentifiers
 
 struct EntitlementsView: View {
     @State private var showsImporter = false
-    @State private var selected: Set<String> = []
+    /// Saved, so Sign IPA requests the same entitlements.
+    @State private var selected: Set<String> = Set(
+        UserDefaults.standard.stringArray(forKey: SigningService.entitlementsKey) ?? []
+    )
     @State private var report: EntitlementReport?
     @State private var errorMessage: String?
     @State private var exported: ExtraToolsExportedProfile?
@@ -66,6 +69,9 @@ struct EntitlementsView: View {
         .background(ExtraToolsTheme.page.ignoresSafeArea())
         .navigationTitle("Entitlements")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: selected) { _, keys in
+            UserDefaults.standard.set(keys.sorted(), forKey: SigningService.entitlementsKey)
+        }
         .onAppear { Task { await reloadApps() } }
         .fileImporter(
             isPresented: $showsImporter,

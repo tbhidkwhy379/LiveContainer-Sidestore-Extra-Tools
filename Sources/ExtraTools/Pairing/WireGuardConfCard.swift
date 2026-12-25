@@ -72,7 +72,7 @@ struct WireGuardConfCard: View {
                 }
                 .foregroundStyle(.teal)
 
-                if let loopback = WireGuardExport.loopbackConfURL {
+                if WireGuardExport.loopbackConfURL != nil {
                     Button("Export bundled Loopback.conf") {
                         do {
                             exported = ExtraToolsExportedProfile(url: try WireGuardExport.exportLoopbackConf())
@@ -83,7 +83,6 @@ struct WireGuardConfCard: View {
                     }
                     .font(.subheadline)
                     .foregroundStyle(.teal)
-                    _ = loopback
                 }
             }
         }

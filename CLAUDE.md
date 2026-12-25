@@ -3,7 +3,9 @@
 ## Purpose
 
 Builds one unsigned iOS `.ipa` (`UnifiedSideloadHost.ipa`): upstream LiveContainer
-with SideStore embedded, plus **Extra Tools**, this repo's own SwiftUI tab.
+plus **Extra Tools**, this repo's own SwiftUI tab. SideStore is **not** embedded;
+signing and refresh go through the Extra Tools bridge (`isideload`, with behaviour
+adapted from the MIT BariStore/siboot engine).
 Upstream code is fetched at pinned commits at build time and never committed.
 AGPL-3.0. Bundle ID `com.kdt.livecontainer`.
 
@@ -16,10 +18,17 @@ Sources/ExtraTools/ original SwiftUI code
   SideBySide/       set up another iPhone; loopback tunnel probe
   Pairing/          parser, store, view
   Entitlements/     installed apps + memory limit, profile export
+  Signing/          Signing tab; SigningService (sign, refresh, export)
+  JITLess/          certificate import for LiveContainer's JIT-less mode
+  Shortcuts/        ExtraToolsIntentRunner, what the host's intents call
+Sources/ExtraToolsHost/
+                    App Intents and AppShortcutsProvider, app target only; must
+                    not link LiveContainerSwiftUI (found by class name)
   Location/         map, GPX, simulated location
   FunctionMenu/, Design/, Settings/
 Sources/*/Upstream/ fetched, gitignored. Never hand-edit
-bridge/             Rust cdylib on idevice + isideload (lib.rs, account.rs, device.rs)
+bridge/             Rust cdylib on idevice + isideload (lib.rs, account.rs,
+                    custom.rs, device.rs)
 scripts/            build pipeline
 .github/workflows/  build-release.yml
 Licenses/           upstream licences and the modification list
@@ -29,10 +38,9 @@ Licenses/           upstream licences and the modification list
 
 | Script | Does |
 |---|---|
-| `fetch-sources.sh` | Shallow-fetches both upstreams at the pins |
-| `build-ipa.sh` | Entry point: runs integration first (it patches both upstreams), then builds SideStore, archives, checks, zips |
-| `build-sidestore.sh` | Builds SideStore unsigned |
-| `embed-sidestore.sh` | Converts it to `SideStoreApp.framework` |
+| `fetch-sources.sh` | Shallow-fetches LiveContainer at the pin |
+| `build-ipa.sh` | Entry point: integrates, archives, builds the bridge, checks, zips |
+| `build-sidestore.sh`, `embed-sidestore.sh` | Unused since SideStore was removed |
 | `integrate-extratools.rb` | Patches upstream, adds Swift files to the Xcode project |
 | `build-bridge.sh` | Builds `bridge/` for iOS into `Frameworks/` |
 
@@ -64,7 +72,8 @@ ruby scripts/integrate-extratools.rb
 free it with `et_free`. Operations: `signin`, `restore_session`, `signout`,
 `reset_anisette`, `pair_host`, `install`, `refresh_profile`, `apps`,
 `pairing_apps`, `pairing_write`, `enable_memory`, `apply_entitlements`,
-`location_set`, `location_clear`. The callback receives events (`progress`,
+`location_set`, `location_clear`, `install_custom`, `check_certificate`,
+`export_certificate`, `refresh_all`. The callback receives events (`progress`,
 `2fa`, `certificates`, `advertise`, `pin`) and returns a `strdup`'d answer. Add
 an operation in `dispatch` in `lib.rs`.
 
@@ -83,6 +92,9 @@ Passwords are never stored. `theirs` stays memory-only.
   LiveContainer are excluded.
 - Entitlements are not locked or stripped by Extra Tools. Every selected key is
   attempted on any Apple ID like siboot; Apple's rejection is reported per key.
+  After signing, a key counts as applied only if it is in the signed
+  executable's entitlements. Personal VPN is enabled on the App ID before the
+  profile is downloaded.
   App Groups are written as `group.<bundleID>.<teamID>`.
 - Pairing files are persistent. Never delete or overwrite an existing saved
   pairing automatically; only the confirmed Reset / Unpair action removes files.
@@ -92,6 +104,9 @@ Passwords are never stored. `theirs` stays memory-only.
   `isIdleTimerDisabled`, background task renewal) during pairing, Side by Side
   install/refresh and simulated location sessions. `UIBackgroundModes` includes
   `location`.
+- A custom certificate signs without an Apple ID. Its `.p12` and profile live in
+  Application Support, the password in the Keychain. Refresh needs an Apple ID.
+- Exported `.p12` files use 3DES with a SHA-1 MAC so `SecPKCS12Import` opens them.
 - Long-running state lives in shared model objects, so tab switches don't cancel it.
 - Do not fake success. Say what a feature needs.
 - Never save or log an Apple ID password. Never revoke a certificate without asking.
@@ -104,21 +119,17 @@ Passwords are never stored. `theirs` stays memory-only.
 ## Constraints and gotchas
 
 - **Patch markers** must not appear in the unpatched text; the script aborts.
-- **One App Group value:** `group.com.SideStore.SideStore`. The host and
-  widget entitlements, `Info.plist` `ALTAppGroups` and the SideStore hook must
-  match. The lookup reads `ALTAppGroups`, the provisioning profile and the
-  process entitlements first (and the parent app bundle in extensions), then
-  team-suffixed forms. Shortcuts/Share extensions fall back to
-  `UserDefaults.standard` when no App Group is usable.
-- **SideStore gets no app group file hook** (`if(!isSideStore)` in upstream).
-  If `containerURL` returns nil, `FileManager+SharedDirectories.swift` falls
-  back to `Library/Application Support/SideStore` in the host sandbox with a
-  warning. The `lc_save:` guard still makes saves a logged no-op until a store
-  loads.
+- **One App Group value:** `group.com.SideStore.SideStore` (the name stays for
+  compatibility). The host entitlements and `Info.plist` `ALTAppGroups` must
+  match. Shortcuts/Share extensions fall back to `UserDefaults.standard` when no
+  App Group is usable.
 - **No app group fallback** in `+[LCSharedUtils appGroupPath]`: `LCBootstrap.m`
   queries `NSFileManager` directly.
+- **No SideStore leftovers in CI:** there is no `LiveWidgetExtension.appex` and
+  no `sidestore-com.kdt.livecontainer` URL scheme; both came from embedding
+  SideStore.
 - **Packaged entitlements:** `scripts/build-ipa.sh` signs the host ad hoc with
-  the resolved `entitlements.xml`, so CI can read host and widget App Groups
+  the resolved `entitlements.xml`, so CI can read the host App Group
   with `codesign -d --entitlements :-`.
 - **TLS:** the bridge installs rustls's `ring` provider before any HTTP client,
   or sign-in panics. Keep `ring` in both `idevice` and `isideload`.
@@ -131,18 +142,13 @@ Passwords are never stored. `theirs` stays memory-only.
   and rotates advertised/current-Mac client-info claims on the retryable
   `-29004`/`-45061`/`-2` errors. The current Mac identity is
   `<MacBookPro18,3> <Mac OS X;26.6;25F84> ...`; never send `<macOS;` (HTTP 503).
-  SideSign/SideStore retry once with a fresh blob on `-45061`/`-29004`/`-2`, and
-  SideStore Settings has a manual Reset Anisette State button. Extra Tools
-  Settings has a matching Reset Anisette State button for the bridge identity.
-- **Pairing handoff:** write `ALTPairingFile.mobiledevicepairing` to SideStore's
-  Documents; SideStore migrates it and selects the protocol. The integration
-  script removes SideStore's stale `isPairingReset` guards so a saved file always
-  wins, and prevents a double `.<teamID>` suffix on App Group IDs.
-- **Same-Wi-Fi refresh:** `scripts/integrate-extratools.rb` exports
-  `extra_tools_refresh_all_apps` from SideStoreSupport (`@_cdecl`). Side By Side
-  loads SideStoreSupport with `dlopen`/`dlsym`, triggers SideStore's own
-  `RefreshAllAppsIntent`, probes the saved peer on TCP 49152, then re-signs and
-  installs the saved IPA on the peer. No polling loop.
+  Extra Tools Settings has a Reset Anisette State button for the bridge identity.
+- **Pairing handoff:** when the signed app embeds SideStore (a user's own IPA),
+  `install` writes `ALTPairingFile.mobiledevicepairing` to its Documents.
+- **Refresh:** `refresh_all` installs a fresh profile for every installed app
+  (and extension) with an App ID under the signed-in account. Side by Side does
+  this for this iPhone, then re-signs and installs the saved IPA on the peer.
+- **Shortcuts** run non-interactively: certificate questions are declined.
 - **Keychain account:** service `com.kdt.livecontainer.extratools.apple-session`,
   account `mine`, `AfterFirstUnlockThisDeviceOnly`, token JSON only (never password).
 - **DDI mount:** `ImageMounter.lookup_image("Personalized")` and `copy_devices` are

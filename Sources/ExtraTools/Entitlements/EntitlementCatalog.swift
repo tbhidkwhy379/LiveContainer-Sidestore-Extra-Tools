@@ -20,6 +20,7 @@ import Foundation
 enum EntitlementValueKind: Hashable {
     case boolean
     case appGroups
+    case personalVPN
 }
 
 struct EntitlementCapability: Identifiable, Hashable {
@@ -131,7 +132,7 @@ enum EntitlementCatalog {
             detail: "Allows the app to create and manage a Personal VPN configuration. If Apple does not permit it on a free account, Extra Tools skips or warns instead of failing signing.",
             group: "Network",
             needsPaidTeam: false,
-            valueKind: .boolean
+            valueKind: .personalVPN
         ),
         EntitlementCapability(
             key: "get-task-allow",
@@ -186,6 +187,8 @@ enum EntitlementCatalog {
                 dictionary[key] = [appGroupIdentifier(bundleID: target, teamID: teamID)]
             case .boolean:
                 dictionary[key] = true
+            case .personalVPN:
+                dictionary[key] = ["allow-vpn"]
             }
             applied.append(key)
         }

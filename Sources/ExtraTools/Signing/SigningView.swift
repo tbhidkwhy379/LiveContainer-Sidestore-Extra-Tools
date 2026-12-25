@@ -7,7 +7,6 @@
 //
 
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
 
 enum SigningSource: String, CaseIterable, Identifiable {
@@ -25,17 +24,24 @@ enum SigningSource: String, CaseIterable, Identifiable {
 }
 
 struct SigningView: View {
-    @StateObject private var pairing = PairingController()
-    @ObservedObject private var account = AppleSession.mine
+    private enum ImportKind {
+        case ipa
+        case certificate
+    }
 
-    @State private var source: SigningSource = .appleID
-    @State private var showsIPAImporter = false
-    @State private var showsCertificateImporter = false
+    @ObservedObject private var account = AppleSession.mine
+    @AppStorage(SigningService.sourceKey) private var source: SigningSource = .appleID
+
+    @State private var importKind = ImportKind.ipa
+    @State private var showsImporter = false
     @State private var bundleID = ""
     @State private var certificatePassword = ""
     @State private var exportPassword = ""
+    @State private var hasCustomCertificate = false
+    @State private var isBusy = false
     @State private var status: String?
     @State private var errorMessage: String?
+    @State private var exported: ExtraToolsExportedFiles?
 
     var body: some View {
         ScrollView {
@@ -60,36 +66,40 @@ struct SigningView: View {
         .background(ExtraToolsTheme.page.ignoresSafeArea())
         .navigationTitle("Signing")
         .navigationBarTitleDisplayMode(.inline)
+        // One importer: SwiftUI keeps only one of two on the same view.
         .fileImporter(
-            isPresented: $showsIPAImporter,
-            allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .data],
-            allowsMultipleSelection: false
+            isPresented: $showsImporter,
+            allowedContentTypes: allowedTypes,
+            allowsMultipleSelection: importKind == .certificate
         ) { result in
             switch result {
             case .success(let urls):
-                if let url = urls.first { signIPA(at: url) }
+                handleImport(urls)
             case .failure(let error):
                 errorMessage = error.localizedDescription
             }
         }
-        .fileImporter(
-            isPresented: $showsCertificateImporter,
-            allowedContentTypes: [UTType(filenameExtension: "p12") ?? .data, UTType(filenameExtension: "mobileprovision") ?? .data],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls):
-                importCustomCertificate(urls)
-            case .failure(let error):
-                errorMessage = error.localizedDescription
-            }
+        .sheet(item: $exported, onDismiss: { SigningService.clearExport() }) { files in
+            ExtraToolsShareSheet(items: files.urls)
         }
         .alert("Signing", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("OK", role: .cancel) { errorMessage = nil }
         } message: {
             Text(errorMessage ?? "")
         }
-        .onAppear { pairing.refresh() }
+        .onAppear { hasCustomCertificate = SigningService.hasCustomCertificate }
+        .task { await account.restoreIfNeeded() }
+    }
+
+    private var allowedTypes: [UTType] {
+        switch importKind {
+        case .ipa:
+            return [UTType(filenameExtension: "ipa") ?? .data]
+        case .certificate:
+            return [UTType(filenameExtension: "p12") ?? .data,
+                    UTType(filenameExtension: "mobileprovision") ?? .data,
+                    .data]
+        }
     }
 
     private var signingSourceCard: some View {
@@ -123,17 +133,18 @@ struct SigningView: View {
                 ExtraToolsPrimaryButton(
                     title: "Import .p12 and .mobileprovision",
                     systemImage: "folder",
-                    tint: .orange
+                    tint: .orange,
+                    isEnabled: !isBusy
                 ) {
-                    showsCertificateImporter = true
+                    importKind = .certificate
+                    showsImporter = true
                 }
-                Text("Manual import stays available as a secondary path. A blank password is allowed.")
+                Text(hasCustomCertificate
+                     ? "A certificate is saved. Enter the password before importing a replacement."
+                     : "Enter the password first, then select both files together. A blank password is allowed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let status {
-                    Text(status).font(.caption).foregroundStyle(.green)
-                }
             }
         }
     }
@@ -149,37 +160,50 @@ struct SigningView: View {
                 ExtraToolsPrimaryButton(
                     title: "Sign IPA",
                     systemImage: "signature",
-                    tint: .orange
+                    tint: .orange,
+                    isEnabled: !isBusy
                 ) {
-                    showsIPAImporter = true
+                    importKind = .ipa
+                    showsImporter = true
                 }
 
                 ExtraToolsPrimaryButton(
                     title: "Refresh App",
                     systemImage: "arrow.clockwise",
                     tint: .orange,
-                    isEnabled: account.hasActiveSession && !bundleID.isEmpty
+                    isEnabled: !isBusy && !bundleID.isEmpty
                 ) {
-                    Task { await refreshApp() }
+                    let id = bundleID
+                    perform {
+                        try requireAppleIDSource()
+                        return try await SigningService.refresh(bundleID: id)
+                    }
                 }
 
                 ExtraToolsPrimaryButton(
                     title: "Refresh All Apps",
                     systemImage: "arrow.triangle.2.circlepath",
-                    tint: .orange
+                    tint: .orange,
+                    isEnabled: !isBusy
                 ) {
-                    Task { await refreshAllApps() }
+                    perform {
+                        try requireAppleIDSource()
+                        return try await SigningService.refreshAll()
+                    }
                 }
 
                 ExtraToolsPrimaryButton(
                     title: "Sign with Saved Certificate / Apple ID",
                     systemImage: "checkmark.seal",
                     tint: .orange,
-                    isEnabled: account.hasActiveSession || source == .customCertificate
+                    isEnabled: !isBusy
                 ) {
-                    Task { await signWithSaved() }
+                    perform { try await SigningService.signAndInstall(interactive: true) }
                 }
 
+                if isBusy {
+                    ProgressView("Working…")
+                }
                 if let status {
                     Text(status).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -198,11 +222,18 @@ struct SigningView: View {
                     title: "Export .p12 Certificate",
                     systemImage: "square.and.arrow.up",
                     tint: .orange,
-                    isEnabled: account.hasActiveSession
+                    isEnabled: account.hasActiveSession && !isBusy
                 ) {
-                    Task { await exportCertificate() }
+                    let password = exportPassword
+                    perform {
+                        let urls = try await SigningService.exportCertificate(password: password, interactive: true)
+                        exported = ExtraToolsExportedFiles(urls: urls)
+                        return urls.count > 1
+                            ? "Exported the .p12 and .mobileprovision."
+                            : "Exported the .p12. There is no matching .mobileprovision yet; sign an app first."
+                    }
                 }
-                Text("Exports the matching .mobileprovision too when it is available. Manual Import .p12 remains available as a secondary path.")
+                Text("Exports the Apple ID certificate, plus the profile of the last app signed when it matches.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -215,7 +246,7 @@ struct SigningView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Label("Safeguards", systemImage: "lock.shield")
                     .font(.subheadline.weight(.semibold))
-                Text("Signing uses lcSharedDefaults and the Keychain safeguards. Refreshing a profile keeps the same certificate; a full re-sign is used as the fallback when refresh is not enough. Exported certificates never include an Apple ID password.")
+                Text("The Apple session token and a custom certificate password stay in the iOS Keychain. A certificate is revoked only when you choose one. Exported certificates never include an Apple ID password.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -225,65 +256,44 @@ struct SigningView: View {
 
     // MARK: - Actions
 
-    private func signIPA(at url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        Task {
+    private func handleImport(_ urls: [URL]) {
+        switch importKind {
+        case .ipa:
+            guard let url = urls.first else { return }
             do {
-                let pairingPath = pairing.files.first?.url.path ?? ""
-                let result = try await Bridge.run([
-                    "op": "install",
-                    "slot": account.slot,
-                    "ipa_path": url.path,
-                    "pairing_path": pairingPath,
-                    "host": Bridge.thisDevice,
-                    "entitlements": [],
-                    "increased_memory": false,
-                    "anisette_url": AppleSession.anisetteURL,
-                ])
-                let info = result as? [String: Any] ?? [:]
-                status = "Signed and installed \(info["bundle_id"] as? String ?? url.lastPathComponent)."
+                try SigningService.importIPA(url)
             } catch {
                 errorMessage = error.localizedDescription
+                return
+            }
+            perform { try await SigningService.signAndInstall(interactive: true) }
+        case .certificate:
+            let password = certificatePassword
+            perform {
+                let message = try await SigningService.importCertificate(urls, password: password)
+                hasCustomCertificate = SigningService.hasCustomCertificate
+                return message
             }
         }
     }
 
-    @MainActor
-    private func refreshApp() async {
-        do {
-            let pairingPath = pairing.files.first?.url.path ?? ""
-            let result = try await Bridge.run([
-                "op": "refresh_profile",
-                "slot": account.slot,
-                "bundle_id": bundleID,
-                "host": Bridge.thisDevice,
-                "pairing_path": pairingPath,
-            ])
-            let info = result as? [String: Any] ?? [:]
-            status = "Refreshed \(info["bundle_id"] as? String ?? bundleID)."
-        } catch {
-            // Full re-sign fallback.
-            errorMessage = "Profile refresh failed; use Sign IPA for a full re-sign. \(error.localizedDescription)"
+    private func requireAppleIDSource() throws {
+        guard source == .appleID else {
+            throw BridgeError(message: "Refreshing needs the Apple ID source. With a custom certificate, use Sign with Saved to sign again.")
         }
     }
 
-    @MainActor
-    private func refreshAllApps() async {
-        status = "Refresh all apps requested. Use Side by Side refresh for a nearby device."
-    }
-
-    @MainActor
-    private func signWithSaved() async {
-        status = "Signing with the saved certificate / Apple ID session."
-    }
-
-    @MainActor
-    private func exportCertificate() async {
-        status = "Export .p12 requested (password \(exportPassword.isEmpty ? "blank" : "set"))."
-    }
-
-    private func importCustomCertificate(_ urls: [URL]) {
-        status = "Imported \(urls.count) certificate file(s)."
+    private func perform(_ work: @escaping @MainActor () async throws -> String) {
+        guard !isBusy else { return }
+        isBusy = true
+        status = nil
+        Task { @MainActor in
+            defer { isBusy = false }
+            do {
+                status = try await work()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
     }
 }

@@ -176,17 +176,16 @@ final class SideBySideModel: ObservableObject {
         }
     }
 
-    /// Triggered by the user on this phone. Starts SideStore's own refresh of
-    /// this iPhone's apps, finds the saved paired peer on the same Wi-Fi, and
-    /// refreshes their installed Side by Side app as well.
+    /// Triggered by the user on this phone. Refreshes this iPhone's apps through
+    /// the bridge and, when the saved preference is on and they are on the same
+    /// Wi-Fi, their installed Side by Side app as well.
     func refreshBoth() async {
         guard let peer else {
             message = "Pair the other iPhone first."
             return
         }
         message = nil
-        // Check that both phones can be refreshed before starting SideStore's
-        // own refresh on this iPhone.
+        // Check that both phones can be refreshed before starting.
         guard refreshWithMine else {
             message = "Turn on “Refresh this app when I refresh mine (same Wi-Fi)” first."
             return
@@ -206,8 +205,7 @@ final class SideBySideModel: ObservableObject {
             return
         }
 
-        let mineError = triggerMineRefresh()
-        stage = "Looking for \(peer.name) on Wi-Fi"
+        stage = "Refreshing your apps"
         progress = 0
         UIApplication.shared.isIdleTimerDisabled = true
         BackgroundKeepAlive.shared.begin("sideBySide")
@@ -217,10 +215,18 @@ final class SideBySideModel: ObservableObject {
             BackgroundKeepAlive.shared.end("sideBySide")
         }
 
+        // This iPhone first, so the message reports what actually happened.
+        let mine: String
+        do {
+            mine = try await SigningService.refreshAll()
+        } catch {
+            mine = "Could not refresh your apps: \(error.localizedDescription)"
+        }
+
+        stage = "Looking for \(peer.name) on Wi-Fi"
         let reachable = await Self.probe(host: peer.host, port: 49152)
         guard reachable else {
-            let prefix = mineError.map { "Could not start SideStore's refresh on this iPhone: \($0)\n" } ?? "Your apps are refreshing. "
-            message = prefix + "Could not reach \(peer.name) (\(peer.host)) on the same Wi-Fi, so the Side by Side app was not refreshed. Make sure both iPhones are on the same Wi-Fi, the other iPhone is unlocked, and its VPN is off, then try again."
+            message = mine + "\n" + "Could not reach \(peer.name) (\(peer.host)) on the same Wi-Fi, so the Side by Side app was not refreshed. Make sure both iPhones are on the same Wi-Fi, the other iPhone is unlocked, and its VPN is off, then try again."
             return
         }
 
@@ -241,11 +247,9 @@ final class SideBySideModel: ObservableObject {
                 installedBundleID = bundleID
                 persist()
             }
-            let prefix = mineError.map { "Could not start SideStore's refresh on this iPhone: \($0)\n" } ?? "Started refreshing your apps. "
-            message = prefix + "Refreshed the app on \(peer.name) over the same Wi-Fi."
+            message = mine + "\n" + "Refreshed the app on \(peer.name) over the same Wi-Fi."
         } catch {
-            let prefix = mineError.map { "Could not start SideStore's refresh on this iPhone: \($0)\n" } ?? "Started refreshing your apps. "
-            message = prefix + "Could not refresh the app on \(peer.name): \(error.localizedDescription)"
+            message = mine + "\n" + "Could not refresh the app on \(peer.name): \(error.localizedDescription)"
         }
     }
 
@@ -286,22 +290,6 @@ final class SideBySideModel: ObservableObject {
         return ""
     }
 
-    /// Calls the SideStoreSupport helper through dlsym. It starts SideStore's
-    /// own Refresh All Apps flow and posts ExtraToolsSideStoreRefreshDidFinish
-    /// when it completes. Returns an error text if the helper is missing.
-    private func triggerMineRefresh() -> String? {
-        let path = Bundle.main.bundlePath + "/Frameworks/SideStoreSupport.framework/SideStoreSupport"
-        guard let handle = dlopen(path, RTLD_NOW) else {
-            return "SideStoreSupport.framework is not available in this build."
-        }
-        guard let symbol = dlsym(handle, "extra_tools_refresh_all_apps") else {
-            return "The SideStore refresh helper is missing from this build."
-        }
-        typealias RefreshFunction = @convention(c) () -> Void
-        let refresh = unsafeBitCast(symbol, to: RefreshFunction.self)
-        refresh()
-        return nil
-    }
 
     private static func probe(host: String, port: UInt16, timeout: TimeInterval = 3) async -> Bool {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)

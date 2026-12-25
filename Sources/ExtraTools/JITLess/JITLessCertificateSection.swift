@@ -6,14 +6,13 @@
 //  Licensed under the GNU Affero General Public License v3.0. See LICENSE.
 //
 //  Instant fix for JIT-less mode. Apps inside LiveContainer need the
-//  certificate that signed this app. Import it from the built-in SideStore,
+//  certificate that signed this app. Get it through the signed-in Apple ID,
 //  from an external SideStore, or from a .p12 + .mobileprovision file pair.
 //
 
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
-import Security
 
 struct ExtraToolsJITLessCertificateSection: View {
     /// Called after a certificate is stored, so the parent page can refresh.
@@ -48,13 +47,6 @@ struct ExtraToolsJITLessCertificateSection: View {
                     useAppleIDDefault()
                 } label: {
                     Label("Use Apple ID (default)", systemImage: "person.crop.circle")
-                }
-                .disabled(isBusy)
-
-                Button {
-                    importFromBuiltInSideStore()
-                } label: {
-                    Label("Import from built-in SideStore", systemImage: "arrow.down.circle")
                 }
                 .disabled(isBusy)
 
@@ -110,76 +102,35 @@ struct ExtraToolsJITLessCertificateSection: View {
         } header: {
             Text("Instant fix: JIT-less certificate")
         } footer: {
-            Text("Apps inside LiveContainer need the certificate that signed this app to open in JIT-less mode. Import it from the built-in SideStore, an external SideStore, or a .p12 and .mobileprovision file pair.")
+            Text("Apps inside LiveContainer need the certificate that signed this app to open in JIT-less mode. Get it with your Apple ID, from an external SideStore, or from a .p12 and .mobileprovision file pair.")
         }
     }
 
     // MARK: - Apple ID default
 
+    /// Reuses the Apple ID's existing certificate, requesting one only when
+    /// there is none. Nothing is ever revoked from here.
     private func useAppleIDDefault() {
         isBusy = true
-        defer { isBusy = false }
         errorMessage = nil
-        status = nil
+        status = "Getting the certificate…"
         Task { @MainActor in
-            await AppleSession.mine.restoreIfNeeded()
-            if AppleSession.mine.hasActiveSession {
-                status = "Apple ID session ready. Reuse an existing certificate or generate one in Signing, then import it here."
-            } else {
-                status = "Sign in with Apple ID in the Signing tab, then return here to import the generated certificate."
+            defer { isBusy = false }
+            do {
+                let password = UUID().uuidString
+                let files = try await SigningService.exportCertificate(password: password, interactive: false)
+                defer { SigningService.clearExport() }
+                let data = try Data(contentsOf: files[0])
+                if let problem = storeCertificate(data, password: password, profileTeam: nil) {
+                    throw BridgeError(message: problem)
+                }
+                status = "Certificate imported. Run the JIT-less test to confirm it matches the one that signed this app."
+                onImported()
+            } catch {
+                status = nil
+                errorMessage = error.localizedDescription
+                    + "\nIf your account is at its certificate limit, use Export .p12 in Extra Tools › Signing, which asks before revoking."
             }
-        }
-    }
-
-    // MARK: - Built-in SideStore
-
-    private func importFromBuiltInSideStore() {
-        isBusy = true
-        defer { isBusy = false }
-        errorMessage = nil
-        status = nil
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: "signingCertificate",
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecAttrService as String: "com.kdt.livecontainer",
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-        ]
-        var item: CFTypeRef?
-        let code = SecItemCopyMatching(query as CFDictionary, &item)
-        guard code == errSecSuccess, let data = item as? Data else {
-            if code == errSecItemNotFound {
-                errorMessage = "No certificate found in the built-in SideStore. Sign in to the built-in SideStore and import a certificate first."
-            } else {
-                errorMessage = "Keychain read error: \(code)"
-            }
-            return
-        }
-
-        let passwordQuery: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrAccount as String: "signingCertificatePassword",
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecAttrService as String: "com.kdt.livecontainer",
-            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
-        ]
-        var passwordItem: CFTypeRef?
-        let passwordCode = SecItemCopyMatching(passwordQuery as CFDictionary, &passwordItem)
-        var storedPassword = ""
-        if passwordCode == errSecSuccess,
-           let passwordData = passwordItem as? Data,
-           let text = String(data: passwordData, encoding: .utf8) {
-            storedPassword = text
-        }
-
-        if let problem = storeCertificate(data, password: storedPassword, profileTeam: nil) {
-            errorMessage = problem
-        } else {
-            status = "Certificate imported from the built-in SideStore."
-            onImported()
         }
     }
 

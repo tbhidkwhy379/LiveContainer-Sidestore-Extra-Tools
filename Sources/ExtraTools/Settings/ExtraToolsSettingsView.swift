@@ -187,7 +187,7 @@ struct ExtraToolsSettingsView: View {
     private var aboutSection: some View {
         Section {
             LabeledContent("Module", value: "Extra Tools")
-            LabeledContent("Host", value: "LiveContainer + SideStore")
+            LabeledContent("Host", value: "LiveContainer + Extra Tools")
             LabeledContent("License", value: "AGPL-3.0")
             if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
                 LabeledContent("Version", value: version)

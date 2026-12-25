@@ -8,6 +8,7 @@
 //! anisette state.
 
 mod account;
+mod custom;
 mod device;
 
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -96,6 +97,10 @@ async fn dispatch(request: Value, events: Events) -> Result<Value> {
         "signout" => account::sign_out(&request).await,
         "reset_anisette" => account::reset_anisette(&request).await,
         "install" => account::install(&request, events).await,
+        "install_custom" => custom::install(&request, events).await,
+        "check_certificate" => custom::check(&request).await,
+        "export_certificate" => account::export_certificate(&request, events).await,
+        "refresh_all" => account::refresh_all(&request).await,
         "refresh_profile" => account::refresh_profile(&request).await,
         "enable_memory" => account::enable_memory(&request).await,
         "apply_entitlements" => account::apply_entitlements(&request).await,

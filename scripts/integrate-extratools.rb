@@ -1,7 +1,7 @@
 #!/usr/bin/env ruby
 # Add Extra Tools to the LiveContainer host target.
 #
-# This script does six things and stops on the first problem:
+# This script does seven things and stops on the first problem:
 #   1. Relaxes one outdated xcodeproj schema check (see below).
 #   2. Adds Sources/ExtraTools/**/*.swift to the LiveContainerSwiftUI target,
 #      which compiles LCTabView.swift and Shared.swift.
@@ -11,6 +11,7 @@
 #   5. Stops a crash when SideStore's database could not open, and accepts the
 #      anisette server handed over by Side by Side (two exact-match patches).
 #   6. Adds Loopback.conf and SideStore.conf to the host Resources.
+#   7. Adds Sources/ExtraToolsHost (Shortcuts intents) to the app target.
 #
 # The patches are exact matches against the pinned LiveContainer commit. If
 # upstream text changes, the build fails here instead of producing a broken app.
@@ -746,6 +747,41 @@ if added.zero?
   puts '==> Extra Tools sources were already in the target'
 else
   puts "==> added #{added} Extra Tools source files"
+end
+
+# iOS reads an AppShortcutsProvider only from the app, so the intents compile
+# into the app target. They must not link the framework: the app loads it at
+# runtime, and guest apps share the process.
+host_ext = File.join(root, 'Sources/ExtraToolsHost')
+host_group = project.main_group.find_subpath('ExtraToolsHost', true)
+host_group.set_source_tree('SOURCE_ROOT')
+host_group.set_path(File.join('..', '..', 'ExtraToolsHost'))
+
+host_sources = Dir.glob(File.join(host_ext, '*.swift')).sort
+abort "error: no host sources in #{host_ext}" if host_sources.empty?
+host_sources.each do |path|
+  relative = File.basename(path)
+  ref = host_group.files.find { |f| f.path == relative } || host_group.new_reference(relative)
+  next if app_target.source_build_phase.files.any? { |bf| bf.file_ref == ref }
+
+  app_target.add_file_references([ref])
+  puts "==> added #{relative} to the app target"
+end
+
+# Xcode extracts App Intents metadata only for targets that link AppIntents.
+unless app_target.frameworks_build_phase.files.any? { |bf| bf.file_ref&.path.to_s.end_with?('AppIntents.framework') }
+  ref = project.frameworks_group.new_reference('System/Library/Frameworks/AppIntents.framework', :sdk_root)
+  ref.name = 'AppIntents.framework'
+  app_target.frameworks_build_phase.add_file_reference(ref)
+  puts '==> linked AppIntents.framework into the app target'
+end
+
+# The app's entry point is C. Without this flag a lone Swift file is compiled as
+# a script and defines a second `main`.
+app_target.build_configurations.each do |config|
+  flags = Array(config.build_settings['OTHER_SWIFT_FLAGS'] || '$(inherited)').join(' ')
+  flags = "#{flags} -parse-as-library" unless flags.include?('-parse-as-library')
+  config.build_settings['OTHER_SWIFT_FLAGS'] = flags
 end
 
 # Build settings that the Extra Tools sources need. The framework and the app

@@ -9,6 +9,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+# Already used inside isideload; named here for custom-certificate signing.
+apple-codesign-quick = "0.1"
+p12-keystore = { package = "isideload-p12-keystore", version = "0.3.0-rc4" }
+rsa = "0.9.9"
+x509-cert = "0.2.5"
 # Both MIT. One `idevice` instance, shared with isideload, so keep "ring".
 idevice = { version = "0.1.68", default-features = false, features = [
   "ring", "remote_pairing", "tunnel_tcp_stack", "rsd", "xpc", "afc", "house_arrest",

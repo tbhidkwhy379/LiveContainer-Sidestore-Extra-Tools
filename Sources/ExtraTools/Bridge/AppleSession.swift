@@ -61,9 +61,22 @@ final class AppleSession: ObservableObject {
         return isFreeTeam ? "Free Apple ID" : "Paid developer team"
     }
 
-    /// Restores the saved "mine" token from the Keychain once per launch.
+    /// True only when Apple itself turned the saved login down. Everything else
+    /// keeps it: offline, DNS, timeouts, HTTP 5xx, and anisette trouble
+    /// (-29004, -2, -45061), which says nothing about the login.
+    nonisolated static func isCredentialRejection(_ message: String) -> Bool {
+        let rejections = [
+            "Developer error 1100:", // "Your session has expired"
+            "Auth error -20101", "Auth error -20970", "Auth error -22406",
+        ]
+        if rejections.contains(where: { message.contains($0) }) { return true }
+        return message.contains("Developer request failed") && message.contains("401 Unauthorized")
+    }
+
+    /// Restores the saved "mine" token from the Keychain. A success or a refusal
+    /// is final for this launch; any other failure can be retried.
     func restoreIfNeeded() async {
-        guard slot == "mine", !didAttemptRestore else { return }
+        guard slot == "mine", !didAttemptRestore, email == nil else { return }
         didAttemptRestore = true
         guard Bridge.isAvailable else {
             // Do not leave the card on the "Restoring…" spinner forever.
@@ -74,6 +87,7 @@ final class AppleSession: ObservableObject {
         guard let saved = AppleSessionKeychain.load() else { return }
 
         isRestoring = true
+        error = nil
         defer { isRestoring = false }
         do {
             let result = try await Bridge.run([
@@ -108,6 +122,11 @@ final class AppleSession: ObservableObject {
             savedEmail = saved.email
             error = nil
         } catch {
+            guard Self.isCredentialRejection(error.localizedDescription) else {
+                didAttemptRestore = false
+                self.error = "Could not reach Apple, so your saved login was kept. \(error.localizedDescription)"
+                return
+            }
             // An expired or refused token must not block a fresh sign-in.
             AppleSessionKeychain.delete()
             savedEmail = nil
@@ -115,7 +134,7 @@ final class AppleSession: ObservableObject {
             teamID = nil
             teamName = nil
             isFreeTeam = false
-            self.error = "The saved Apple account session could not be restored. Sign in again. \(error.localizedDescription)"
+            self.error = "Apple no longer accepts the saved session. Sign in again. \(error.localizedDescription)"
         }
     }
 
@@ -249,11 +268,19 @@ struct AppleSignInCard: View {
                     .disabled(session.isBusy)
                 } else if let saved = session.savedEmail {
                     ExtraToolsValueRow(title: "Saved Apple ID", value: saved, valueColor: .orange)
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(session.error ?? "Restoring the saved Keychain session…")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if session.isRestoring {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Restoring the saved Keychain session…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        if let error = session.error {
+                            Text(error).font(.caption).foregroundStyle(ExtraToolsTheme.warning)
+                        }
+                        Button("Retry") { Task { await session.restoreIfNeeded() } }
+                            .font(.subheadline)
                     }
                     Button("Sign In With Another Account") { Task { await session.switchAccount() } }
                         .font(.subheadline)
